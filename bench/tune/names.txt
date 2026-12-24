@@ -1,0 +1,14 @@
+# source: names of the same kind that stand in this source
+1: Albert Rey, Clara Dorn
+2: Nora Winkel, Emil Sarka
+3: Tomas Erlen, Julia Marsh
+4: Amara Voss, Henrik Lund
+4: Harn, Pell
+5: Dina Kolar, Marek Olin
+6: Joseph Hallam, Ines Farrow, Paul Ostrow
+7: Otto Lemmer, Greta Vinter, Salma Reyes
+7: Dahl Motors, Pumpwell
+8: Leila Haddad, Milan Ferro, Jens Okoro
+8: Tarn, Port Lunde
+9: Mira Tolland, Agnes Roth, Emil Kraus, Ruth
+9: Pell, Harn, Lunde

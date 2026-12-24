@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scuba-cite"
+description = "Find wrong numbers, names and sources in a report with citations"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.9"
+dependencies = []
+dynamic = ["version"]
+keywords = ["citations", "markdown", "agents", "lint"]
+
+[project.scripts]
+scuba-cite = "scuba_cite.cli:main"
+
+[project.urls]
+Source = "https://github.com/scubamount/scuba-cite"
+
+[tool.setuptools]
+packages = ["scuba_cite"]
+
+[tool.setuptools.dynamic]
+version = { attr = "scuba_cite.__version__" }

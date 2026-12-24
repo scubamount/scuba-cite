@@ -1,0 +1,20 @@
+# source: names of the same kind that stand in this source
+1: Ines Calder, Jonas Reet
+1: Kestrel Bank, Port Ellery
+2: Oskar Brandt, Maud Ferrer
+3: Josiah Penrow, Tom Vale, Ada Merrin
+3: Port Ellery, Saint Brannoc, Cape Dorran, Tarrow, Hag Rocks
+4: Edwin Strand, Martha Quill, Duvalier
+4: Cape Dorran, Port Ellery
+5: Lena Varga, Nils Okafor
+6: Pavel Ostrin, Greta Holm
+6: Skerry Sound, Cape Dorran
+7: Rosa Imbert, Daniel Osei
+8: Yara Lindt, Piotr Savas
+9: Ruth Abara, Mikkel Thorne
+9: Halcyon, Petrel
+9: Port Ellery, Saint Brannoc
+10: Elsa Normand, Carl Bexley
+10: Port Ellery, Tarrow
+11: Idris Bowen, Hanne Solberg, Walter Pike
+12: William Astley, Priya Raman, Sven Aldous

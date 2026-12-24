@@ -1,0 +1,117 @@
+<a href="https://scubalabs.pages.dev/"><img src="docs/header.png" width="1280" alt="Scuba Cite: Sources that say so"></a>
+
+# Scuba Cite
+
+Scuba Cite finds wrong numbers, names and sources in a report.
+
+It reads a Markdown report with citations like `[1]` and a folder with the text of each source, and looks for every claim in the source that it cites. Each claim gets one answer:
+
+| Answer | Meaning |
+|---|---|
+| `supported` | A passage of a cited source has the words, numbers and names of the claim |
+| `other number` | The passage gives another number |
+| `other source` | Another source in the folder says it, the cited one does not |
+| `not found` | No passage of the cited source holds the claim in similar words |
+| `no text` | The folder has no file for a cited source |
+
+It uses rules and no AI model, works without a network, and gives the same answer every time. It needs Python 3.9 or newer and nothing else.
+
+## Try it
+
+```sh
+git clone https://github.com/scubamount/scuba-cite
+cd scuba-cite
+python3 -m scuba_cite example/report.md example/sources
+```
+
+The [example report](example/report.md) has one right claim and three wrong ones:
+
+```text
+supported     Live coral fell from 41 percent in 2021 to 34 percent in 2025. [1]  (report.md:3)
+              not in the passage: fell
+other number  The divers counted 181 species of fish. [1]  (report.md:3)
+              claim: 181, source: 118
+              example/sources/1-reef-survey.txt:7: The divers counted 118 species of fish.
+other source  The 12 new buoys cost 86,000 euros. [1]  (report.md:4)
+              source 2 says it
+              example/sources/2-harbour-news.txt:3: Boats can tie up to 12 new buoys instead. The buoys cost 86,000 euros.
+not found     The divers also found an anchor from a warship. [1]  (report.md:4)
+              not in the passage: found, anchor, warship
+              example/sources/1-reef-survey.txt:3: Six divers surveyed Tern Bank between 2 and 9 June 2025.
+
+4 claims: 1 supported, 1 other number, 1 other source, 1 not found.
+```
+
+## Use it on your report
+
+Install the command with [uv](https://docs.astral.sh/uv/) or pipx:
+
+```sh
+uv tool install git+https://github.com/scubamount/scuba-cite
+scuba-cite report.md sources
+```
+
+**The report** is ordinary Markdown. `[1]`, `[1, 2]`, `[1-3]`, `[^1]` and `[1](link)` are citations. A claim is a sentence, list item or table row that has one. With two citations in a sentence, each covers the words before it. With `[1, 2]` it is enough that one source holds the claim, or both together, and the output names a source that does not. The list of sources is skipped, under a heading like "Sources" or "References" or at the end. Sentences without a citation are counted and not checked.
+
+**The sources** are `.txt` or `.md` files whose names start with the number: `1.txt`, `02-harbour-news.md`. Keep the title of the page as the first line, because a passage may leave out what the page is about.
+
+**For a program**, `--json` prints every claim with its line, answer, passage and what differs. The exit code is 0 when all claims are supported, 1 when one is not, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
+
+**When a right claim is called wrong**, cite after each fact, or stay closer to the words of the source. A claim that joins facts from two places of a source fails: "Of the 212 people on board, 61 died [3]". This one passes: "Of the 212 people on board [3], 61 died [3]".
+
+## How it works
+
+A claim is supported when a passage of at most three sentences in a row
+
+- holds every number and every name of the claim, and no other one stands in their place,
+- holds at least 60 percent of the claim, where rare words count more,
+- does not say the opposite: "fell" for "rose", "before" for "after", "against" for "for", or a "not" on one side only.
+
+A number goes with the unit, the word and the year beside it, and in a table with its row and column. When the source says "84,000 panels on 52 hectares", then "52 panels", "52 acres" and "more than 52 hectares" are other numbers. A name belongs to one person: Alice Fenwick and Bruno Salt make no Alice Salt. When the source says "in the vitamin group 38% fell, in the placebo group 37%", then the 38% belong to the vitamin group.
+
+`1.2 million` is `1,200,000`, `3,5` is `3.5`, `€5` is `5 euros`, `2025-09-16` is `16 September 2025`, `US` is `United States`, and `ships` is `ship`. A number may only be rounded when the claim says so, as in "about 11,000" or "1.3 million". A quote of three words or more has to stand in the source word for word.
+
+## How well it works
+
+[`bench/test`](bench/test) has 12 short texts, 96 right claims, 24 that no source holds and 36 that are wrong in the words of their source, all written for this test. A script makes wrong copies of the right claims with a fixed seed and runs the command on them. The rules were set on other texts, such as those in [`bench/tune`](bench/tune).
+
+| Wrong claims | Copies | Found |
+|---|---:|---:|
+| A digit changed | 136 | 135 |
+| A number from elsewhere in the source | 123 | 118 |
+| Two numbers of the claim exchanged | 46 | 35 |
+| Another unit, "miles" for "kilometres" | 40 | 40 |
+| Another name from the source | 44 | 43 |
+| The first name of one, the last name of another | 37 | 37 |
+| Another source cited | 792 | 792 |
+| A claim that no source holds | 24 | 23 |
+| A wrong claim in the words of its source | 36 | 19 |
+| A "not" added | 26 | 23 |
+| "More than" or "fewer than" put before a number | 31 | 30 |
+| A comparison turned around, "after" for "before" | 15 | 10 |
+| A word turned around, "rose" for "fell" | 21 | 14 |
+
+| Right claims | Claims | Called wrong |
+|---|---:|---:|
+| Close to the words of the source | 72 | 7 |
+| In other words | 24 | 23 |
+
+**`supported` is no proof.** About half of the claims that are wrong in the words of their source pass. "Islanders travel for free" is `supported` by a source that says it of children. Read the passage before you rely on a claim.
+
+[`bench/RESULT.md`](bench/RESULT.md) lists every miss. Measure it again with `python3 bench/run.py`. Real pages are longer and less tidy than these texts, so expect more errors there.
+
+## Limits
+
+- It compares words, numbers and names. It does not understand meaning. A right claim in quite other words is called `not found`. The words that a passage lacks are shown, except small ones such as "may" or "with".
+- A number or a name in the wrong place can pass when the source says the rest in another way, or when a table has it in another column.
+- It does not see what a claim leaves out, such as "almost" or "up to".
+- It does not calculate, and it does not know that "last year" is 2024.
+- The rules are made for English. A German 12.600 is not 12,600 for them.
+- Save web pages and PDF files as text first.
+- `supported` means that the source says it. The source can still be wrong.
+
+## Licence
+
+[Apache-2.0](LICENSE). It has no dependencies. All texts in this repository were written for it, and the people and places in them are made up.
+
+Part of [Scuba Labs](https://scubalabs.pages.dev/).

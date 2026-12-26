@@ -1,13 +1,13 @@
 # Scuba Cite
 
-> Finds wrong numbers, names and sources in a Markdown report with citations. Local, no model, no network. Python 3.9 or newer.
+> Scuba Cite flags possible errors in numbers, names and citations. It compares cited claims in Markdown with saved sources. Local, no model, no network. Python 3.9 or newer.
 
 ## Use
 
 1. Save the text of source 1 as `sources/1.txt`, source 2 as `sources/2.txt`, and so on. The first line is the title of the page.
 2. Write the report with citations like `[1]`. Put a citation after each fact.
 3. Run `scuba-cite report.md sources --json`, or `python3 -m scuba_cite report.md sources --json` in a checkout.
-4. Exit code 0: all claims are supported. 1: at least one is not. 2: nothing could be checked, the reason is on stderr.
+4. Exit code 0: all checked claims have the label `supported`. 1: at least one does not. 2: nothing could be checked, the reason is on stderr.
 
 ## What to do with each answer
 

@@ -2,9 +2,9 @@
 
 # Scuba Cite
 
-Scuba Cite finds wrong numbers, names and sources in a report.
+Scuba Cite flags possible errors in numbers, names and citations.
 
-It reads a Markdown report with citations like `[1]` and a folder with the text of each source, and looks for every claim in the source that it cites. Each claim gets one answer:
+Give it a Markdown report with citations like `[1]` and a folder with the text of each source. It compares cited claims with the passages it finds and gives each one a label:
 
 | Answer | Meaning |
 |---|---|
@@ -55,7 +55,7 @@ scuba-cite report.md sources
 
 **The sources** are `.txt` or `.md` files whose names start with the number: `1.txt`, `02-harbour-news.md`. Keep the title of the page as the first line, because a passage may leave out what the page is about.
 
-**For a program**, `--json` prints every claim with its line, answer, passage and what differs. The exit code is 0 when all claims are supported, 1 when one is not, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
+**For a program**, `--json` prints each checked claim with its line, answer, passage and what differs. The exit code is 0 when all checked claims are `supported`, 1 when one is not, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
 
 **When a right claim is called wrong**, cite after each fact, or stay closer to the words of the source. A claim that joins facts from two places of a source fails: "Of the 212 people on board, 61 died [3]". This one passes: "Of the 212 people on board [3], 61 died [3]".
 
@@ -108,7 +108,7 @@ A number goes with the unit, the word and the year beside it, and in a table wit
 - It does not calculate, and it does not know that "last year" is 2024.
 - The rules are made for English. A German 12.600 is not 12,600 for them.
 - Save web pages and PDF files as text first.
-- `supported` means that the source says it. The source can still be wrong.
+- `supported` means Cite found a matching passage. Read it to check the meaning and scope. The source can still be wrong.
 
 ## Licence
 

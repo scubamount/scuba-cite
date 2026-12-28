@@ -18,13 +18,15 @@ lacks least less many may me might more most much must my nearly neither no nobo
 only onto or other our out over own per roughly same she should since so some such than that the their them then there these
 they this those through to too under until up upon us very was we were what when where whether which while who whom whose
 vs why will with within without would x yet you your
+au aux avec ce ces cette dans de des du elle elles en est et etaient etait ete etre il ils la le les leur leurs lui mais ne nous
+ont ou par pas pour que qui sa se ses son sont sur un une vous
 """.split())
 # Words that only say who said it. Inside a name, as in United States, they count.
 SAID = frozenset("""
 article author authors cited data note noted notes paper report reported reports said say says show showed shown shows source
 sources state stated states study
 """.split())
-NOT = frozenset("cannot lack lacked lacking lacks neither never no nobody non none nor not nothing without".split())
+NOT = frozenset("cannot lack lacked lacking lacks neither never no nobody non none nor not nothing without aucun aucune jamais pas sans".split())
 
 SMALL = """zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen
 eighteen nineteen""".split()
@@ -32,6 +34,8 @@ TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 SCALE = {"dozen": 12, "hundred": 100, "thousand": 10**3, "million": 10**6, "billion": 10**9, "trillion": 10**12}
 LETTER = {"k": 10**3, "K": 10**3, "m": 10**6, "M": 10**6, "B": 10**9, "bn": 10**9}      # 10k, £5m, 3.5M, 7B
 MONTHS = "January February March April May June July August September October November December".split()
+_FR_MONTHS = dict(zip("janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre".split(), MONTHS))
+_FR_COUNTS = {word: str(i) for i, word in enumerate("deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize".split(), 2)}
 MONEY = {"$": "dollars", "€": "euros", "£": "pounds", "¥": "yen"}
 PREFIX = {"": "", "n": "nano", "\u03bc": "micro", "m": "milli", "c": "centi", "d": "deci", "h": "hecto", "k": "kilo", "M": "mega",
           "G": "giga", "T": "tera"}
@@ -72,6 +76,9 @@ LIMITS = {"more than": ">", "over": ">", "above": ">", "at least": ">=", "no few
 # Forms of one word that no rule about endings brings together. The first one stands for all.
 FORMS = {form: group.split()[0] for group in """
 bad worse worst|begin began begun start started starts starting|break broke broken|bring brought|build built|buy bought
+hour heure heures|day jour jours|month mois|year ans annee annees|week semaine semaines|foot pied pieds|inch pouce pouces|pound livre livres
+land ground|shore coast|city town|village hamlet|railway railroad|street road|car automobile|begin commence commenced
+north northern|south southern|east eastern|west western|top upper upstairs|bottom downstairs|near nearby|midday noon
 catch caught|child children|choose chose chosen|come came|die died dies dying dead death deaths|draw drew drawn
 drive drove driven|feed fed|find found|foot feet|get got|give gave given|go went gone|good better best|hang hung|hold held
 keep kept|large big bigger biggest|lead led|leave left|light lit|lose lost|make made|man men|meet met|pay paid|person people
@@ -220,7 +227,10 @@ def tokens(text: str, first: bool = True) -> list[Token]:
     text, end, about = _write_out(text), 0, ""
     out: list[Token] = []
     for m in _TOKEN.finditer(text):
-        raw, low, gap = m.group(), m.group().lower(), text[end:m.start()]
+        raw, gap = m.group(), text[end:m.start()]
+        if len(raw) > 2 and raw[1] == "'" and raw[0].lower() in "ldnqsj":
+            raw = raw[2:]
+        low = raw.lower()
         opens = first and not out or bool(re.search(r"[:\"“(|]\s*$", gap))
         if raw == "~":
             about = ROUND["~"]
@@ -231,6 +241,8 @@ def tokens(text: str, first: bool = True) -> list[Token]:
             key = re.sub(r"^(-?)0+(?=\d)", r"\1", re.sub(r"^(-?\d+)\.0+$", r"\1", key))
             mode = next((ROUND[t.raw.lower()] for t in reversed(out[-2:]) if t.raw.lower() in ROUND), about)
             out.append(Token(raw, key, "number", gap=gap, round=mode))
+        elif low in _FR_COUNTS and not raw.isupper():
+            out.append(Token(raw, _FR_COUNTS[low], "number", gap=gap))
         elif low == "one":
             out.append(Token(raw, "1", "number", gap=gap))
         elif len(raw) > 1 and raw.isupper():
@@ -250,6 +262,8 @@ def _mark(toks: list[Token]) -> None:
     for i, t in enumerate(toks):
         month = next((name for name in MONTHS if t.raw in (name, name[:3], name[:4])), "")
         beside = any(toks[j].kind == "number" for j in (i - 1, i + 1) if 0 <= j < len(toks))
+        if not month and beside:
+            month = _FR_MONTHS.get(t.raw.lower(), "")
         if month and (beside or t.raw == month and not t.first):
             toks[i] = Token(t.raw, month.lower(), "number", gap=t.gap)
         if t.denies:

@@ -42,9 +42,9 @@ pub struct Words {
 }
 
 // Words that the rules look for. Each has a fixed number.
-priv const KNOWN: [str; 38] = ["of", "the", "to", "and", "or", "most", "least", "at", "than", "between", "no", "not", "almost", "nearly", "every", "each",
+priv const KNOWN: [str; 39] = ["of", "the", "to", "and", "or", "most", "least", "at", "than", "between", "no", "not", "almost", "nearly", "every", "each",
     "but", "while", "whereas", "for", "against", "squar", "cubic", "nautical", "celsius", "fahrenheit", "point", "points", "a", "an", "per", "one",
-    "all", "only", "more", "fewer", "less", "over"]
+    "all", "only", "more", "fewer", "less", "over", ""]
 priv const OF: u32 = 0
 priv const THE: u32 = 1
 priv const TO: u32 = 2
@@ -83,6 +83,7 @@ priv const MORE: u32 = 34
 priv const FEWER: u32 = 35
 priv const LESS: u32 = 36
 priv const OVER: u32 = 37
+priv const EMPTY_WORD: u32 = 38
 
 pub fn Words.start() -> Words {
     let w = Words {}
@@ -119,7 +120,9 @@ pub fn Words.learn(mut w: Words, raw: [u32]) -> u32 {
     let key = w.id(string(stem(low[0..bare].to_vec())))
     let called = w.id(string(low[0..name]))
     let number = is_digit(raw[0]) || (raw[0] == '-' && raw.len() > 1)
-    let figure = if text == "one" { w.id("1") } else if number { w.id(string(figure_of(low))) } else { NONE }
+    let count = if upper || number { "" } else { french_count(text) }
+    let figure = if text == "one" { w.id("1") } else if number { w.id(string(figure_of(low))) }
+        else if !count.is_empty() { w.id(count) } else { NONE }
     let x = w.all[i].clone()
     x.learned = true
     x.low = one
@@ -186,6 +189,8 @@ pub struct Gap {
     dash: bool = false      // only '-'
     pause: bool = false     // one of , . ; : ( ) ! ? | and long dashes
     parts: bool = false     // ; or :
+    comma: bool = false
+    semicolon: bool = false
     colon: bool = false
     plus: bool = false      // begins with +
     stop: bool = false      // begins with a full stop
@@ -226,6 +231,8 @@ priv fn gap_of(text: [u32]) -> Gap {
         g.opens = c is ':' | '"' | 8220 | '(' | '|'
         if c is ',' | '.' | ';' | ':' | '(' | ')' | '!' | '?' | '|' | 8211 | 8212 { g.pause = true }
         if c is ';' | ':' { g.parts = true }
+        if c == ',' { g.comma = true }
+        if c == ';' { g.semicolon = true }
         if c == ':' { g.colon = true }
         if c == '|' { g.bars += 1 }
         if !(c is '.' | '\'' | '-') { g.joins = false }
@@ -245,6 +252,7 @@ priv fn tokens(input: [u32], first: bool, mut w: Words, mut m: Match) -> Vec<Tok
         if text[from] == '~' { about = 1; continue }
         let gap = gap_of(text[end..from])
         end = at
+        if at - from > 2 && text[from + 1] == '\'' && (text[from] is 'l' | 'd' | 'n' | 'q' | 's' | 'j' | 'L' | 'D' | 'N' | 'Q' | 'S' | 'J') { from += 2 }
         let raw = w.learn(text[from..at])
         let opens = (first && out.is_empty()) || gap.opens
         let x = w.at(raw)
@@ -279,8 +287,9 @@ priv fn mark(mut ts: Vec<Token>, mut w: Words) {
     for i in 0..ts.len() {
         let raw = w.text(ts[i].raw)
         let month = if ts[i].capital { month_of(raw) } else { "" }
+        let beside = (i > 0 && ts[i - 1].sort == .Number) || (i + 1 < ts.len() && ts[i + 1].sort == .Number)
+        if month.is_empty() && beside { month = french_month(w.text(ts[i].low)) }
         if !month.is_empty() {
-            let beside = (i > 0 && ts[i - 1].sort == .Number) || (i + 1 < ts.len() && ts[i + 1].sort == .Number)
             if beside || (raw == month && !ts[i].first) {
                 let key = w.id(std.text.ascii_lower_str(month))
                 let t = ts[i]

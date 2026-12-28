@@ -52,10 +52,15 @@ class Command(unittest.TestCase):
     def test_rewrites_need_review_not_a_correction(self):
         self.report.write_text("Two vessels went down in 1874 [1].\n\nTwo boats were lost in 1874 [1].", encoding="utf-8")
         result = run(self.report, self.sources)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("not found", result.stdout)
-        self.assertEqual(result.stdout.count("A fair rewrite can use different words."), 1)
-        self.assertIn("Two ships sank in 1874.", result.stdout)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("2 review words", result.stdout)
+        self.assertNotIn("not found", result.stdout)
+        data = run(self.report, self.sources, "--json")
+        self.assertEqual(data.returncode, 0)
+        self.assertEqual(json.loads(data.stdout)["counts"]["review words"], 2)
+        for claim in json.loads(data.stdout)["claims"]:
+            self.assertEqual(claim["passage"], "Two ships sank in 1874.")
+            self.assertEqual(claim["verdict"], "review words")
 
     def test_review_labels_preserve_every_warning(self):
         self.report.write_text(
@@ -85,7 +90,8 @@ class Command(unittest.TestCase):
         )
         data = json.loads(run(self.report, self.sources, "--json").stdout)
         self.assertEqual(
-            [r["verdict"] for r in data["claims"]], ["other number"] + 4 * ["not found"]
+            [r["verdict"] for r in data["claims"]],
+            ["other number", "not found", "not found", "review words", "not found"],
         )
 
     def test_the_same_answer_every_time(self):

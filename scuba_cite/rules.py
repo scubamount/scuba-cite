@@ -8,6 +8,7 @@ from itertools import permutations, product
 
 from .near import (PAUSE, TIME, Sentence, around, belongs, beside, exact, goes_with, has_word, in_name, in_table, initials, limit, part, phrase,
                    same_label, same_unit, unit)
+from .relations import reversed_comparison
 from .words import COMPARE, LIMITS, OPPOSITE, UNITS, Token, holds, tokens
 
 APART = 12       # only numbers and names that are so close in the claim can have changed places
@@ -357,7 +358,8 @@ def turned(said: Said, run: list[Sentence], main: Sentence | None) -> list[tuple
             word = goes_with(said.tokens, i, step)
             same = [(s, k) for s, k in others if word and (x := goes_with(s.tokens, k, step)) and x.key == word.key]
             if same:
-                if all(s.compares[k] != mine for s, k in same) and not (mine[0] == AMOUNT and word.kind == "number"):       # see 'beyond'
+                if all(s.compares[k] != mine for s, k in same) and not (mine[0] == AMOUNT and (
+                        word.kind == "number" or reversed_comparison(said, same[0][0]))):
                     out.append((said.tokens[i].raw, same[0][0].tokens[same[0][1]].raw))
                 break
     return out

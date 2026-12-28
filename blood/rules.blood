@@ -663,7 +663,7 @@ priv fn turned(b: Book, said: Said, run: [u32], main: Option<u32>, mut out: Vec<
                 if p.to == mine.side.to_u64() { all_other = false }
             }
             let .Some(p) = first else { continue }
-            if all_other && !(group == 1 && word.sort == .Number) {        // see 'beyond'
+            if all_other && !(group == 1 && (word.sort == .Number || reversed_comparison(said.s, b.all[p.s.to_u64()]))) {
                 out.push(Pair { claim: w.text(said.s.tokens[mine.at].raw).to_owned(), source: w.text(b.all[p.s.to_u64()].tokens[p.from].raw).to_owned() })
             }
             break

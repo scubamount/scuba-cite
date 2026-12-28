@@ -282,7 +282,9 @@ priv fn check(mut c: Checker, claim: Claim, mut m: Match) -> Result needs { Libm
     }
     out.verdict = if other { "other source" }
         else if carry.is_empty() && best.wrong_number && !best.wrong_word && !best.differs.is_empty() && best.rest >= ENOUGH { "other number" }
-        else if !out.no_text.is_empty() { "no text" } else if !carry.is_empty() { "supported" } else { "not found" }
+        else if !out.no_text.is_empty() { "no text" } else if !carry.is_empty() { "supported" }
+        else if !best.passage.is_empty() && !best.wrong_word && !best.wrong_number { "review words" }
+        else { "not found" }
     let open = !carry.is_empty() || out.verdict != "no text"
     if !carry.is_empty() || out.verdict == "no text" { for n in cites { if !has_number(carry, n) { out.not_found_in.push(n) } } }
     if !best.passage.is_empty() && open {
@@ -376,7 +378,6 @@ priv fn look(c: Checker, said: Said, source: Source) -> Option<Found> {
     let one: Vec<Run> = [near]
     let list = compare(c.book, said, one, whole)
     let out = list[0].clone()
-    if !out.wrong_number && !out.wrong_word { out.wrong_word = true }
     out.source = source.number
     .Some(out)
 }
@@ -439,6 +440,13 @@ priv fn match_runs(b: Book, said: Said, runs: Vec<Vec<u32>>, whole: [u32]) -> Ve
     for name in said.s.names { items.push(item(b, said, name.from, name.to, seen, whole)) }
     let later: Vec<Option<Vec<Place>>> = []         // the rivals in the whole source, when somebody asks for them
     for _ in items { later.push(.None) }
+    let repeated: Vec<u32> = []
+    let figures: Vec<u32> = []
+    for i in said.s.numbers {
+        if ts[i].low == ONE { continue }
+        if has(figures, ts[i].key) { put(mut repeated, ts[i].key) }
+        else { figures.push(ts[i].key) }
+    }
     let nots = denied(b, said, whole)
     let misquotes: Vec<str> = []
     for q in said.quotes { if !is_quoted(b, q, whole) { misquotes.push(q.text.clone()) } }
@@ -474,6 +482,21 @@ priv fn match_runs(b: Book, said: Said, runs: Vec<Vec<u32>>, whole: [u32]) -> Ve
                 _ => f.missing.push(phrase(b.words, ts, items[n].from, items[n].to))
             }
         }
+        if !repeated.is_empty() && !f.wrong_number && !f.wrong_word {
+            for key in figures {
+                if !has(repeated, key) { continue }
+                let count: u64 = 0
+                let another = false
+                for id in near {
+                    let s = b.all[id.to_u64()]
+                    for k in s.numbers {
+                        if s.tokens[k].key == key { count += 1 }
+                        if !has(said.s.keys, s.tokens[k].key) { another = true }
+                    }
+                }
+                if count == 1 && another { f.wrong_number = true; f.missing.push("another ${b.words.text(key)}") }
+            }
+        }
         for k in 0..size { if lost_numbers[k] { lost[k] = false } }                 // a unit goes with its number
         for t in ts { if t.sort == .Word && lost[place_of(said.s.keys, t.key)] && has(said.plain, t.key) { f.missing.push(b.words.text(t.raw).to_owned()) } }
         let before = f.missing.len()
@@ -500,6 +523,18 @@ priv fn match_runs(b: Book, said: Said, runs: Vec<Vec<u32>>, whole: [u32]) -> Ve
         turned(b, said, wide, main, mut turns)
         for q in misquotes { turns.push(Pair { claim: q.clone(), source: "" }) }
         if main is .Some(x) { if other_side(b, said, b.all[x.to_u64()]) is .Some(pair) { turns.push(move pair) } }
+        if turns.is_empty() && !f.wrong_word && !f.wrong_number && !run.is_empty() {
+            let anchor = run[0]
+            let denies = false
+            for id in run {
+                if said.shares[id.to_u64()] > said.shares[anchor.to_u64()] || (said.shares[id.to_u64()] == said.shares[anchor.to_u64()] &&
+                    b.all[id.to_u64()].keys.len() < b.all[anchor.to_u64()].keys.len()) { anchor = id }
+                if b.all[id.to_u64()].denies { denies = true }
+            }
+            if !(said.s.denies && denies && run.len() > 1) {
+                if relation_change(b.words, said.s, b.all[anchor.to_u64()]) is .Some(pair) { turns.push(move pair) }
+            }
+        }
         if !turns.is_empty() { f.wrong_word = true }
         for pair in move turns { f.differs.push(move pair) }
         let there: Vec<u64> = Vec.filled(said.width, 0u64)

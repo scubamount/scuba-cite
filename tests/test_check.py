@@ -220,12 +220,43 @@ class Check(unittest.TestCase):
         self.assertEqual(self.verdict("Building ended on 3 March 2021.", 4)["elsewhere"], [])          # 3 stands in the passage, at the wrong place
         self.assertVerdict("supported", "Of the 212 people on board", 1)
 
+    def test_changed_facts_still_fail_in_other_words(self):
+        for source, fair, wrong in (
+            ("The north gate admitted 42 visitors on 7 June 2025.", "On 7 June 2025, 42 people entered through the north gate.",
+             "On 7 July 2025, 42 people entered through the north gate."),
+            ("The crossing at High Bank opened in 1968.", "Since 1968, people have crossed at High Bank.",
+             "Since 1968, people have crossed at Red Bank."),
+            ("The pilot ran for 15 hours.", "The pilot took 15 hours to complete.", "The pilot took 15 minutes to complete."),
+            ("Five vans each hold eight workers.", "The crew has 5 vans with room for eight each.", "The crew has 8 vans with room for eight each."),
+            ("Aster received the contract in 2019.", "Aster received the contract in 2019.", "Birch received the contract in 2019."),
+            ("The east pool had more swimmers than the west pool.", "The west pool had fewer swimmers than the east pool.",
+             "The west pool had more swimmers than the east pool."),
+            ("The mill did not reopen in 2008.", "Production at the mill did not resume in 2008.", "Production at the mill resumed in 2008."),
+            ("The mill reopened in 2008.", "Production at the mill resumed in 2008.", "Production at the mill did not resume in 2008."),
+            ("Demand increased after the launch.", "There was more demand following the launch.", "There was less demand following the launch."),
+            ("Rain was associated with delays.", "Delays coincided with rain.", "Delays were caused by rain."),
+            ("Flooding caused outages.", "Outages were caused by flooding.", "Outages caused flooding."),
+            ("Le trajet dure 15 heures.", "Il faut 15 h pour le trajet.", "Il faut 15 min pour le trajet."),
+            ("Le chantier a démarré le 4 février 2025.", "Les travaux ont débuté le 4 février 2025.", "Les travaux ont débuté le 4 avril 2025."),
+            ("Les ventes ont augmenté en 2022.", "En 2022, les ventes sont en hausse.", "En 2022, les ventes sont en baisse."),
+            ("La route n’a pas rouvert en 2010.", "La circulation n’a pas repris en 2010.", "La circulation a repris en 2010."),
+            ("Les orages coïncident avec les pannes.", "Les pannes sont liées aux orages.", "Les pannes sont dues aux orages."),
+        ):
+            checker = Checker({1: source})
+            with self.subTest(source=source):
+                good = checker.check(Claim(1, fair, [1]))
+                bad = checker.check(Claim(1, wrong, [1]))
+                self.assertIn(good["verdict"], ("supported", "review words"), good)
+                self.assertIn(bad["verdict"], ("other number", "not found"), bad)
+
     def test_every_claim_gets_an_answer(self):
         for text in "", "...", "1", "The", "[]", "\u202e\x1b[31m", "“”", "- - -", "a" * 5000, "1 to 2 to " * 2000, "more than", "at most 5":
             self.assertIn("verdict", self.verdict(text, 1), text)
         self.assertEqual(Checker({1: ""}).check(Claim(1, "A ship sank.", [1]))["verdict"], "not found")
         for a, b in ("A ship sank.", ""), ("A ship", "A storm"):            # a source without a sentence
-            self.assertEqual(Checker({1: a, 2: b}).check(Claim(1, "A ship sank in the storm.", [1, 2]))["verdict"], "not found")
+            result = Checker({1: a, 2: b}).check(Claim(1, "A ship sank in the storm.", [1, 2]))
+            self.assertEqual(result["verdict"], "review words")
+            self.assertNotIn("together", result)
 
 
 if __name__ == "__main__":

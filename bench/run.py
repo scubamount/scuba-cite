@@ -129,9 +129,12 @@ def measure(folder: Path, keep: Path) -> str:
         assert [c["claim"] for c in results[kind]] == [text for text, _ in copies], kind
     results["made-up"], results["twisted"] = made_up, twisted
 
+    def error(claim: dict) -> bool:
+        return claim["verdict"] not in ("supported", "review words")
+
     lines = ["| Right claims | Claims | Called wrong |", "|---|---:|---:|"]
     for name, claims in ("Close to the words of the source", close), ("In other words", free):
-        lines.append(f"| {name} | {len(claims)} | {sum(c['verdict'] != 'supported' for c in claims)} |")
+        lines.append(f"| {name} | {len(claims)} | {sum(map(error, claims))} |")
     lines += ["", "| Wrong claims | Copies | Found | Verdicts |", "|---|---:|---:|---|"]
     for kind, name in (("digit", "A digit or number word changed"), ("number", "A number from elsewhere in the source"),
                        ("swap", "Two numbers of the claim exchanged"), ("unit", "Another unit, \"miles\" for \"kilometres\""),
@@ -140,13 +143,16 @@ def measure(folder: Path, keep: Path) -> str:
                        ("added", "\"More than\" or \"fewer than\" put before a number"),
                        ("compare", "A comparison turned around, \"after\" for \"before\""),
                        ("turn", "A word turned around, \"rose\" for \"fell\"")):
-        verdicts = Counter(c["verdict"] for c in results[kind])
-        found = len(results[kind]) - verdicts.pop("supported", 0)
+        verdicts = Counter(c["verdict"] for c in results[kind] if error(c))
+        found = sum(verdicts.values())
         lines.append(f"| {name} | {len(results[kind])} | {found} | {', '.join(f'{n} {v}' for v, n in verdicts.most_common())} |")
-    lines += ["", "## Right claims called wrong", ""]
-    lines += [f"- {c['claim']} [{c['cites'][0]}] *{c['verdict']}*" for c in close + free if c["verdict"] != "supported"]
-    lines += ["", "## Wrong claims called supported", ""]
-    lines += [f"- {kind}: {c['claim']} [{c['cites'][0]}]" for kind, claims in results.items() for c in claims if c["verdict"] == "supported"]
+    lines += ["", "Only errors count. Wording notes are neither errors nor support.", "",
+              "## Right claims called wrong", ""]
+    lines += [f"- {c['claim']} [{c['cites'][0]}] *{c['verdict']}*" for c in close + free if error(c)]
+    lines += ["", "## Right claims with a wording note", ""]
+    lines += [f"- {c['claim']} [{c['cites'][0]}]" for c in close + free if c["verdict"] == "review words"]
+    lines += ["", "## Wrong claims that did not raise an error", ""]
+    lines += [f"- {kind}: {c['claim']} [{c['cites'][0]}] *{c['verdict']}*" for kind, claims in results.items() for c in claims if not error(c)]
     return "\n".join(lines) + "\n"
 
 

@@ -27,6 +27,10 @@ priv fn is_stop(x: str) -> bool {
         "where" | "whether" | "which" | "while" | "who" | "whom" | "whose" => true,
         "why" | "will" | "with" | "within" | "without" | "would" | "x" => true,
         "yet" | "you" | "your" => true,
+        "au" | "aux" | "avec" | "ce" | "ces" | "cette" | "dans" | "de" | "des" | "du" | "elle" | "elles" | "en" => true,
+        "est" | "et" | "etaient" | "etait" | "ete" | "etre" | "il" | "ils" | "la" | "le" | "les" | "leur" | "leurs" => true,
+        "lui" | "mais" | "ne" | "nous" | "ont" | "ou" | "par" | "pas" | "pour" | "que" | "qui" | "sa" | "se" => true,
+        "ses" | "son" | "sont" | "sur" | "un" | "une" | "vous" => true,
         _ => false,
     }
 }
@@ -45,7 +49,7 @@ priv fn is_not(x: str) -> bool {
     match x {
         "cannot" | "lack" | "lacked" | "lacking" | "lacks" | "neither" | "never" => true,
         "no" | "nobody" | "non" | "none" | "nor" | "not" | "nothing" => true,
-        "without" => true,
+        "without" | "aucun" | "aucune" | "jamais" | "pas" | "sans" => true,
         _ => false,
     }
 }
@@ -99,6 +103,30 @@ priv fn is_place(x: str) -> bool {
 priv fn form(x: str) -> str {
     match x {
         "worse" | "worst" => "bad",
+        "heure" | "heures" => "hour",
+        "jour" | "jours" => "day",
+        "mois" => "month",
+        "ans" | "annee" | "annees" => "year",
+        "semaine" | "semaines" => "week",
+        "pied" | "pieds" => "foot",
+        "pouce" | "pouces" => "inch",
+        "livre" | "livres" => "pound",
+        "ground" => "land",
+        "coast" => "shore",
+        "town" => "city",
+        "hamlet" => "village",
+        "railroad" => "railway",
+        "road" => "street",
+        "automobile" => "car",
+        "commence" | "commenced" => "begin",
+        "northern" => "north",
+        "southern" => "south",
+        "eastern" => "east",
+        "western" => "west",
+        "upper" | "upstairs" => "top",
+        "downstairs" => "bottom",
+        "nearby" => "near",
+        "noon" => "midday",
         "began" | "begun" | "start" | "started" | "starts" | "starting" => "begin",
         "broke" | "broken" => "break",
         "brought" => "bring",
@@ -292,6 +320,22 @@ priv fn small_number(x: str) -> u64 {
         "eighty" => 80,
         "ninety" => 90,
         _ => 0,
+    }
+}
+
+priv fn french_count(x: str) -> str {
+    match x {
+        "deux" => "2", "trois" => "3", "quatre" => "4", "cinq" => "5", "six" => "6", "sept" => "7", "huit" => "8",
+        "neuf" => "9", "dix" => "10", "onze" => "11", "douze" => "12", "treize" => "13", "quatorze" => "14",
+        "quinze" => "15", "seize" => "16", _ => "",
+    }
+}
+
+priv fn french_month(x: str) -> str {
+    match x {
+        "janvier" => "January", "fevrier" => "February", "mars" => "March", "avril" => "April", "mai" => "May",
+        "juin" => "June", "juillet" => "July", "aout" => "August", "septembre" => "September", "octobre" => "October",
+        "novembre" => "November", "decembre" => "December", _ => "",
     }
 }
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from .near import YEAR, Sentence, phrase
 from .read import Claim, blocks, clean, flat, sentences
+from .relations import relation_change
 from .rules import Item, Said, denied, exchanged, misquoted, opposites, other_side, says_no, small_words, turned
 from .words import SCALE, Token, holds, tokens
 
@@ -84,8 +85,14 @@ class Checker:
             verdict, best = "other source", max(others, key=lambda m: m.share)
         elif not carry and set(best.wrong) == {"number"} and best.differs and best.rest >= ENOUGH:
             verdict = "other number"
+        elif "no_text" in out:
+            verdict = "no text"
+        elif carry:
+            verdict = "supported"
+        elif best.passage and not best.wrong:
+            verdict = "review words"
         else:
-            verdict = "no text" if "no_text" in out else "supported" if carry else "not found"
+            verdict = "not found"
         idle = [n for n in cites if n not in [m.source for m in carry]]
         if idle and (carry or verdict == "no text"):
             out["not_found_in"] = idle
@@ -95,10 +102,8 @@ class Checker:
                 out["review"] = "no passage"
             elif "number" in best.wrong:
                 out["review"] = "check number"
-            elif best.differs:
-                out["review"] = "check change"
             else:
-                out["review"] = "review words"
+                out["review"] = "check change"
         if best.passage and (carry or verdict != "no text"):
             out.update(source=best.source, source_line=best.passage[0].line, passage=" ".join(s.text for s in best.passage),
                        share=round(best.share, 2), missing=best.missing, differs=[list(d) for d in best.differs],
@@ -125,7 +130,6 @@ class Checker:
         else:           # nothing carries the claim: this passage only shows what the source says instead
             near = max(runs, key=lambda r: (self.weigh(r[1]) + self.weigh(r[1] & said.plain), -len(r[0])))
             [best] = self.match(said, [near[0]], whole)
-            best.wrong = best.wrong or ["word"]
         best.source = source
         return best
 
@@ -146,6 +150,7 @@ class Checker:
         """Compare a claim with passages of a source: its numbers and names, then its other words."""
         toks, seen, out = said.tokens, list(dict.fromkeys(s for run in runs for s in with_above(run))), []
         items = [Item(said, at, seen, whole) for at in [*([i] for i in said.numbers if toks[i].raw.lower() != "one"), *said.names]]
+        repeated = [k for k, count in Counter(toks[i].key for i in said.numbers if toks[i].raw.lower() != "one").items() if count > 1]
         nots, misquotes = denied(said, whole), [(quote, "") for quote in misquoted(said.quotes, whole)]
         texts = [s for s in whole if s.kind != "head"]
         closest = [max(texts, key=said.shares)] if texts else []            # what this sentence says counts, whatever the passage is
@@ -161,6 +166,12 @@ class Checker:
                 if not item.number or not item.own(near):
                     m.lost.append(item.at)
                 m.differs += wrong
+            if repeated and not m.wrong:
+                figures = Counter(s.tokens[i].key for s in near for i in s.numbers)
+                for key in repeated:
+                    if figures[key] == 1 and figures.keys() - said.keys:
+                        m.wrong.append("number")
+                        m.missing.append(f"another {key}")
             lost -= lost_numbers            # a unit goes with its number
             m.missing += [t.raw for t in toks if t.kind == "word" and t.key in lost & said.plain]
             m.missing += [w for w in small_words(said, near) if not any(x.startswith(f"{w} ") for x in m.missing)]        # 'more' in 'more than 300'
@@ -168,6 +179,10 @@ class Checker:
             denies, wide = main and says_no(said, main), list(dict.fromkeys([*run, *closest]))
             turns = [*((f"not {t.raw}" if t.turned else t.raw, other) for t, other in nots if not (t.turned and denies)),
                      *opposites(said, wide), *turned(said, wide, main), *misquotes, *other_side(said, main)]
+            if run and not turns and not m.wrong and not (said.denies and len(run) > 1 and any(s.denies for s in run)):
+                anchor = max(run, key=lambda s: (said.shares(s), -len(s.keys)))
+                if change := relation_change(said, anchor):
+                    turns.append(change)
             m.differs += turns
             m.wrong += ["word"] * len(turns)
             there = self.weigh(said.keys - lost - lost_numbers)

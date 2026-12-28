@@ -1,0 +1,243 @@
+namespace cite
+
+// Compare relations whose arguments can trade places. See scuba_cite/relations.py.
+
+@derive(Copy)
+priv struct Signals {
+    negative: u32 = NONE
+    direction: i32 = 0
+    trend: u32 = NONE
+    comparison: u32 = NONE
+    cause: u32 = NONE
+    order: i32 = 0
+}
+
+priv fn signals(w: Words, ts: [Token]) -> Signals {
+    let s = Signals {}
+    let explicit = false
+    for i in 0..ts.len() {
+        let t = ts[i]
+        let word = w.text(t.low)
+        let after = w.text(if i + 1 < ts.len() { ts[i + 1].low } else { EMPTY_WORD })
+        let prev = w.text(if i > 0 { ts[i - 1].low } else { EMPTY_WORD })
+        if (word is "interdit" | "interdite" | "interdits" | "interdites" | "forbidden" | "prohibited" | "barred" | "banned" | "excluded" | "forbade" | "forbid" | "prohibits") ||
+           (t.denies && !(word is "lack" | "lacked" | "lacking" | "lacks") &&
+            !(after is "only" | "just" | "more" | "less" | "fewer" | "que" | "extra" | "additional" | "charge" | "explanation" | "way")) {
+            if s.negative == NONE || !(w.text(w.at(s.negative).low) is "not" | "pas") { s.negative = t.raw }
+        }
+        if word == "sans" && after == "que" { break }
+        let up = cue_up(word)
+        let compare = word is "plus" | "moins" | "more" | "less" | "fewer"
+        if (up || cue_down(word)) && (!explicit || compare) {
+            let side: i32 = if up { 1 } else { -1 }
+            if (word is "plus" | "moins") && (after is "tot" | "court" | "courte" | "faible" | "petit" | "petite" | "lent" | "lente" | "bas" | "basse" | "breve") {
+                side = -side
+            }
+            if compare && !explicit { s.direction = 0; explicit = true }
+            s.direction = if s.direction == 0 || s.direction == side { side } else { 2 }
+            s.trend = t.raw
+        }
+        if s.direction != 0 && ((word is "than" | "que" | "beat" | "exceeded") || word.starts_with("qu'")) { s.comparison = i.to_u32() }
+        if temporal(word) && s.direction == 0 {
+            s.direction = if word is "avant" | "before" { -1 } else { 1 }
+            s.trend = t.raw
+            s.comparison = i.to_u32()
+        }
+        if (word == "brought" && after != "about") || (word == "responsible" && after != "for") { continue }
+        if word == "account" && after == "of" && prev == "on" { s.cause = i.to_u32(); s.order = -1 }
+        if word == "cause" && (prev is "la" | "de") { s.cause = i.to_u32(); s.order = 0 }
+        else if word == "cause" && (after is "de" | "du" | "des") { s.cause = i.to_u32(); s.order = -1 }
+        else if word == "origine" && prev != "a" { continue }
+        else if cue_cause(word) || ((word is "led" | "lead" | "leads" | "conduit" | "conduisent" | "abouti") && (after is "to" | "a")) {
+            s.cause = i.to_u32()
+            s.order = if after is "by" | "par" { -1 } else { 1 }
+        } else if ((word is "due" | "dues" | "dus" | "du") && (after is "to" | "a" | "au" | "aux")) ||
+                  (word is "because" | "grace" | "consequence") {
+            s.cause = i.to_u32()
+            s.order = -1
+        } else if (word is "result" | "results" | "resulted" | "resulte" | "resultent") && (after is "in" | "from" | "de" | "du") {
+            s.cause = i.to_u32()
+            s.order = if after == "in" { 1 } else { -1 }
+        } else if cue_link(word) && s.cause == NONE { s.cause = i.to_u32() }
+    }
+    s
+}
+
+priv fn temporal(word: str) -> bool { word is "before" | "after" | "avant" | "apres" }
+
+priv fn relation_order(said: Sentence, cut: u32, main: Sentence, other: u32) -> i32 {
+    let left: Vec<u32> = []
+    let right: Vec<u32> = []
+    for i in 0..said.tokens.len() {
+        let t = said.tokens[i]
+        if t.sort == .Stop { continue }
+        if i < cut.to_u64() { put(mut left, t.key) } else { put(mut right, t.key) }
+    }
+    let first_a = NONE
+    let first_b = NONE
+    let last_a: u32 = 0
+    let last_b: u32 = 0
+    for i in 0..main.tokens.len() {
+        let key = main.tokens[i].key
+        let a = has(left, key)
+        let b = has(right, key)
+        if a == b { continue }
+        if a { if first_a == NONE { first_a = i.to_u32() }; last_a = i.to_u32() }
+        else { if first_b == NONE { first_b = i.to_u32() }; last_b = i.to_u32() }
+    }
+    if other != NONE {
+        if last_a >= other && first_a != NONE && first_b < other { return -1 }
+        if first_a < other && last_b >= other && first_b != NONE { return 1 }
+        if (first_a != NONE && last_a >= other && first_b == NONE) || (first_b != NONE && last_b < other && first_a == NONE) { return -1 }
+    } else if first_a != NONE && first_b != NONE {
+        if last_a < first_b { return 1 }
+        if last_b < first_a { return -1 }
+    }
+    0
+}
+
+priv fn negative_change(w: Words, said: Sentence, main: Sentence) -> bool {
+    let mine = said.signals.negative
+    let other = main.signals.negative
+    if mine != NONE && other != NONE {
+        if !(w.text(w.at(other).low) is "sans" | "without") || !(w.text(w.at(mine).low) is "not" | "pas") { return false }
+        for t in said.tokens { if w.text(t.low) is "sans" | "without" | "nothing" { return true } }
+        return false
+    }
+    if mine != NONE {
+        for t in main.tokens {
+            if (w.text(t.low) is "closed" | "silent" | "banned") || (t.gap.comma && (w.text(t.low) is "who" | "which")) { return false }
+        }
+        return true
+    }
+    if other == NONE { return false }
+    let word = w.text(w.at(other).low)
+    if (word is "sans" | "without" | "interdit" | "interdite" | "forbidden" | "prohibited") && (!said.numbers.is_empty() || said.signals.direction != 0) { return false }
+    for t in main.tokens {
+        if (w.text(t.low) is "whether" | "although" | "though" | "pourquoi") || (t.ends && word != "pas") || t.gap.semicolon { return false }
+    }
+    for i in 0..main.tokens.len() {
+        if !(w.text(main.tokens[i].key) is "but" | "while" | "whereas" | "mais") { continue }
+        let denies = false
+        let shared = false
+        for k in i..main.tokens.len() {
+            let t = main.tokens[k]
+            if t.denies { denies = true }
+            if t.sort != .Stop && has(said.keys, t.key) { shared = true }
+        }
+        return denies && shared
+    }
+    true
+}
+
+priv fn reversed_comparison(said: Sentence, main: Sentence) -> bool {
+    let a = said.signals.comparison
+    let b = main.signals.comparison
+    a != NONE && b != NONE && relation_order(said, a, main, b) == -1
+}
+
+priv fn relation_change(w: Words, said: Sentence, main: Sentence) -> Option<Pair> {
+    if said.tokens.len() == main.tokens.len() && said.keys.len() >= 3 {
+        let first = said.tokens[0]
+        let other = main.tokens[0]
+        if first.sort == .Word && other.sort == .Word && first.capital && other.capital && first.key != other.key {
+            let same = for k in 1..said.tokens.len() { if said.tokens[k].key != main.tokens[k].key { break false } } else { true }
+            if same { return .Some(Pair { claim: w.text(first.raw).to_owned(), source: w.text(other.raw).to_owned() }) }
+        }
+    }
+    let a = said.signals
+    let b = main.signals
+    if (a.direction == -1 || a.direction == 1) && (b.direction == -1 || b.direction == 1) &&
+        temporal(w.text(w.at(a.trend).low)) == temporal(w.text(w.at(b.trend).low)) {
+        let reverse = reversed_comparison(said, main)
+        if (a.direction == b.direction) == reverse {
+            if reverse { return .Some(Pair { claim: "comparison", source: "opposite order" }) }
+            return .Some(Pair { claim: w.text(a.trend).to_owned(), source: w.text(b.trend).to_owned() })
+        }
+    }
+    if a.comparison != NONE && (w.text(said.tokens[a.comparison.to_u64()].low) is "than" | "que") {
+        let start = a.comparison.to_u64() + 1
+        if start < said.tokens.len() && said.tokens[start].sort != .Number &&
+           !(w.text(said.tokens[start].low) is "a" | "an" | "half" | "twice" | "ever" | "expected") {
+            let missing = false
+            for k in start..said.tokens.len() {
+                let t = said.tokens[k]
+                if t.sort != .Word { continue }
+                if has(main.keys, t.key) { missing = false; break }
+                missing = true
+            }
+            if missing { return .Some(Pair { claim: w.text(a.trend).to_owned(), source: "comparison target not found" }) }
+        }
+    }
+    if negative_change(w, said, main) {
+        return .Some(Pair { claim: if a.negative == NONE { "affirmative" } else { w.text(a.negative).to_owned() },
+            source: if b.negative == NONE { "affirmative" } else { w.text(b.negative).to_owned() } })
+    }
+    if a.order == 0 || a.negative != NONE { return .None }
+    let cue = said.tokens[a.cause.to_u64()]
+    if b.order == 0 {
+        let uncertain = for t in main.tokens {
+            let word = w.text(t.low)
+            if word.starts_with("inconnu") || word.starts_with("unknown") || word.starts_with("ignore") { break true }
+        } else { false }
+        if b.cause != NONE || uncertain { return .Some(Pair { claim: w.text(cue.raw).to_owned(), source: "cause not established" }) }
+    }
+    let order = relation_order(said, a.cause, main, b.cause)
+    if order != 0 && order * (if b.order == 0 { 1 } else { b.order }) != a.order {
+        return .Some(Pair { claim: "cause and effect", source: "opposite order" })
+    }
+    if b.order == 0 && order == 0 && w.text(cue.low) != "because" {
+        return .Some(Pair { claim: w.text(cue.raw).to_owned(), source: "cause not established" })
+    }
+    .None
+}
+
+priv fn cue_up(word: str) -> bool {
+    match word {
+        "accru" | "accrue" | "augmentation" | "augmente" | "augmentent" | "beat" | "bondi" => true,
+        "climbed" | "davantage" | "double" | "doubled" | "exceeded" | "expanded" | "faster" => true,
+        "gained" | "greater" | "grew" | "grimpe" | "grimpent" | "grow" | "hausse" => true,
+        "heavier" | "higher" | "hotter" | "improved" | "increase" | "increased" | "increases" => true,
+        "increasing" | "jumped" | "larger" | "later" | "longer" | "monte" | "montent" => true,
+        "more" | "plus" | "progresse" | "progressent" | "progression" | "rise" | "risen" => true,
+        "rises" | "rising" | "rose" | "stronger" | "superieur" | "superieure" | "superieures" => true,
+        "superieurs" | "taller" | "warmer" | "wider" => true,
+        _ => false,
+    }
+}
+
+priv fn cue_down(word: str) -> bool {
+    match word {
+        "baisse" | "baissent" | "chute" | "chutent" | "colder" | "cooler" | "cut" => true,
+        "decline" | "declined" | "declines" | "declining" | "decrease" | "decreased" | "decreases" => true,
+        "decreasing" | "diminue" | "diminuent" | "diminution" | "drop" | "dropped" | "drops" => true,
+        "earlier" | "fall" | "fallen" | "falls" | "fell" | "fewer" | "flechi" => true,
+        "halved" | "inferieur" | "inferieure" | "inferieures" | "inferieurs" | "less" | "lighter" => true,
+        "lower" | "moins" | "narrower" | "recul" | "recule" | "reculent" | "reduced" => true,
+        "reduit" | "reduite" | "shorter" | "shrank" | "slower" | "smaller" | "sooner" => true,
+        "weaker" => true,
+        _ => false,
+    }
+}
+
+priv fn cue_cause(word: str) -> bool {
+    match word {
+        "brought" | "cause" | "caused" | "causee" | "causees" | "causes" | "causing" => true,
+        "declenche" | "declenchent" | "drives" | "drove" | "engendre" | "engendrent" | "entraine" => true,
+        "entrainent" | "expliquait" | "explique" | "forced" | "forces" | "generated" | "genere" => true,
+        "halted" | "led" | "occasionne" | "origine" | "prompted" | "prompts" | "provoked" => true,
+        "provoque" | "provoquent" | "pushed" | "responsible" | "sparked" | "sparks" | "suscite" => true,
+        "trigger" | "triggered" | "triggers" => true,
+        _ => false,
+    }
+}
+
+priv fn cue_link(word: str) -> bool {
+    match word {
+        "accompagne" | "accompanied" | "alongside" | "associated" | "association" | "associe" | "associee" => true,
+        "associees" | "associes" | "causal" | "coincide" | "coincided" | "coincident" | "coincides" => true,
+        "correlated" | "correlation" | "correle" | "correlee" | "lie" | "liee" | "liees" => true,
+        "lien" | "lies" | "linked" | "parallele" | "related" => true,
+        _ => false,
+    }
+}

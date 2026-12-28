@@ -40,6 +40,7 @@ priv struct Sentence {
     numbers: Vec<u64> = []
     denies: bool = false
     small: Vec<Small> = []
+    signals: Signals = Signals {}
 }
 
 priv struct Book {
@@ -67,6 +68,7 @@ priv fn all_in(a: [u32], b: [u32]) -> bool {
 
 priv fn sentence(w: Words, move tokens: Vec<Token>, form: Form) -> Sentence {
     let s = Sentence { form, tokens: move tokens }
+    s.signals = signals(w, s.tokens)
     let column: u32 = 0
     for i in 0..s.tokens.len() {
         let t = s.tokens[i]

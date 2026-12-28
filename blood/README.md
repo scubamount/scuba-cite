@@ -10,7 +10,7 @@ make
 ../scuba_cite/_blood ../example/report.md ../example/sources --json
 ```
 
-The example contains wrong claims. Both commands exit 1. Exit 0 means every claim was supported. Exit 2 means nothing could be checked.
+The example contains errors. Both commands exit 1. Exit 0 means no errors, though a `review words` note can still need a closer look. Exit 2 means nothing could be checked.
 
 The executable reads reports and numbered sources, checks the claims and writes text or JSON. Run it directly to skip Python startup.
 

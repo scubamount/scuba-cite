@@ -12,11 +12,11 @@ Scuba Cite flags possible errors in numbers, names and citations. Give it a Mark
 | `other source` | Another source in the folder says it, the cited one does not |
 | `check number` | A number or its unit did not match. Check it before changing it. |
 | `check change` | The passage differs on a name, quote or other detail shown below the claim. |
-| `review words` | The wording differs. Read the passage to see whether the meaning is the same. |
+| `review words` | A quiet note: the words differ, but Cite found no specific conflict. This is not confirmation. |
 | `no passage` | Cite could not find a passage to compare. Read the source yourself. |
 | `no text` | The folder has no file for a cited source |
 
-The summary and `--json` count `check number`, `check change`, `review words` and `no passage` as `not found`. Each still gives exit code 1. `other number` shows a specific replacement. `check number` does not establish what the right number should be.
+The summary and `--json` count `check number`, `check change` and `no passage` as `not found`. Each gives exit code 1. `other number` shows a specific replacement. `check number` does not establish what the right number should be. `review words` has its own count and does not fail the check.
 
 It uses rules and no AI model, works without a network, and gives the same answer every time. It needs Python 3.9 or newer and nothing else.
 
@@ -28,7 +28,7 @@ cd scuba-cite
 python3 -m scuba_cite example/report.md example/sources
 ```
 
-The [example report](example/report.md) has one right claim and three wrong ones. Exit code 1 is expected:
+The [example report](example/report.md) has a close match, a fair rewrite and three errors. Exit code 1 is expected:
 
 ```text
 supported     Live coral fell from 41 percent in 2021 to 34 percent in 2025. [1]  (report.md:3)
@@ -39,12 +39,12 @@ other number  The divers counted 181 species of fish. [1]  (report.md:3)
 other source  The 12 new buoys cost 86,000 euros. [1]  (report.md:4)
               source 2 says it
               example/sources/2-harbour-news.txt:3: Boats can tie up to 12 new buoys instead. The buoys cost 86,000 euros.
-review words  The divers also found an anchor from a warship. [1]  (report.md:4)
-              not in the passage: found, anchor, warship
-              example/sources/1-reef-survey.txt:3: Six divers surveyed Tern Bank between 2 and 9 June 2025.
+review words  The team spotted 118 different kinds of fish. [1]  (report.md:4)  example/sources/1-reef-survey.txt:7
+check change  The survey did not cover Tern Bank in June 2025. [1]  (report.md:5)
+              claim: not cover, source: covered
+              example/sources/1-reef-survey.txt:3: Six divers surveyed Tern Bank between 2 and 9 June 2025. Mara Quist led the team. Live coral covered 34 percent of the bank.
 
-4 claims: 1 supported, 1 other number, 1 other source, 1 not found.
-For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.
+5 claims: 1 supported, 1 other number, 1 other source, 1 not found, 1 review words.
 ```
 
 ## Use it on your report
@@ -62,11 +62,13 @@ If the tool directory is on `PATH`, use `scuba-cite report.md sources`. On a POS
 
 **The sources** are `.txt` or `.md` files whose names start with the number: `1.txt`, `02-harbour-news.md`. Keep the title of the page as the first line, because a passage may leave out what the page is about.
 
-**For a program**, `--json` prints each checked claim with its line, answer, passage and what differs. The exit code is 0 when all checked claims are `supported`, 1 when one is not, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
+**For a program**, `--json` prints each checked claim with its line, answer, passage and what differs. The exit code is 0 for `supported` and `review words` alone, 1 if any claim has an error, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
 
-**Before you change a claim**, read the cited text. Cite flagged 23 of 24 fair rewrites in the test below. If the meaning and scope match, keep the rewrite. If the facts come from different passages, cite each one separately: "Of the 212 people on board [3], 61 died [3]".
+**Before you change a claim**, read the cited text. A wording note points to the passage. Keep the rewrite if the meaning and scope match. If the facts come from different passages, cite each one separately: "Of the 212 people on board [3], 61 died [3]".
 
 ## How it works
+
+Cite looks for a passage that shares words with the claim. It checks numbers, units, dates, names and quotes separately from the wording. It also looks for changes in negation, the direction of a comparison and cause and effect. For example, "rain caused delays" says more than "rain was associated with delays".
 
 A claim is supported when a passage of at most three sentences in a row
 
@@ -84,26 +86,26 @@ A number goes with the unit, the word and the year beside it, and in a table wit
 
 | Wrong claims | Copies | Found |
 |---|---:|---:|
-| A digit or number word changed | 136 | 135 |
+| A digit or number word changed | 136 | 136 |
 | A number from elsewhere in the source | 123 | 118 |
 | Two numbers of the claim exchanged | 46 | 35 |
 | Another unit, "miles" for "kilometres" | 40 | 40 |
 | Another name from the source | 44 | 43 |
 | The first name of one, the last name of another | 37 | 37 |
 | Another source cited | 792 | 792 |
-| A claim that no source holds | 24 | 23 |
+| A claim that no source holds | 24 | 17 |
 | A wrong claim in the words of its source | 36 | 19 |
-| A "not" added | 26 | 23 |
-| "More than" or "fewer than" put before a number | 31 | 30 |
-| A comparison turned around, "after" for "before" | 15 | 10 |
+| A "not" added | 26 | 25 |
+| "More than" or "fewer than" put before a number | 31 | 31 |
+| A comparison turned around, "after" for "before" | 15 | 9 |
 | A word turned around, "rose" for "fell" | 21 | 14 |
 
 | Right claims | Claims | Called wrong |
 |---|---:|---:|
 | Close to the words of the source | 72 | 7 |
-| In other words | 24 | 23 |
+| In other words | 24 | 4 |
 
-The test changed 128 digits and 8 number words, such as “nine” to “four”. Of those 136 changes, 102 showed `other number` and 33 showed `check number`. One passed. Of the 24 fair rewrites, 3 showed `check number`, 18 showed `review words`, 2 showed `no passage` and 1 passed. Read the wording flags too: 2 of the 36 wrong claims written in the words of their source got `review words`.
+The test changed 128 digits and 8 number words, such as “nine” to “four”. All 136 raised an error. Of the 24 fair rewrites, 4 raised an error, 19 got a wording note and 1 matched. Previously, 23 raised an error. Only errors count as findings in these tables. The tradeoff: 6 of the 24 invented claims now get a wording note and 1 gets `supported`.
 
 **`supported` is no proof.** About half of the claims that are wrong in the words of their source pass. "Islanders travel for free" is `supported` by a source that says it of children. Read the passage before you rely on a claim.
 
@@ -111,18 +113,19 @@ The test changed 128 digits and 8 number words, such as “nine” to “four”
 
 ## Limits
 
-- It compares words, numbers and names. It does not understand meaning. A right claim in quite other words is called `not found`. The words that a passage lacks are shown, except small ones such as "may" or "with".
+- It compares words, numbers and names. It does not understand meaning. A single shared word can lead to a wording note even when the passage is unrelated. A fair rewrite with no words in common can raise `no passage`. Check `missing` in the JSON for the words that a passage lacks, except small ones such as "may" or "with".
 - A number or a name in the wrong place can pass when the source says the rest in another way, or when a table has it in another column.
 - It does not see what a claim leaves out, such as "almost" or "up to".
 - It does not calculate, and it does not know that "last year" is 2024.
-- The rules are made for English. A German 12.600 is not 12,600 for them.
+- The rules cover English and some French expressions, including dates, units, small counts and common comparisons. They can miss implied negatives, names at the start of a sentence or a reversal across clauses. A German 12.600 is not 12,600 for them.
 - Save web pages and PDF files as text first.
 - `supported` means Cite found a matching passage. Read it to check the meaning and scope. The source can still be wrong.
 
 ## What changed in 0.1.1
 
 - Cite checks both sides of `...` in a quote. Each part must appear in order in the source.
-- Where the text report said `not found`, it now says `check number`, `check change`, `review words` or `no passage`. The JSON verdict stays `not found`.
+- Wording alone gets a one-line `review words` note and a separate JSON verdict. It no longer causes exit 1. If you need a matching passage for every claim, check for `supported` in JSON instead of relying on exit 0.
+- Changed facts still give exit 1. The text report separates `check number`, `check change` and `no passage`. Cite now checks for reused numbers, reversed comparisons and claims that turn an association into a cause.
 - The installer builds a faster command when Blood is available. Otherwise you get the Python command.
 
 ## Licence

@@ -1,6 +1,6 @@
 namespace cite
 
-priv const VERDICTS: [str; 5] = ["supported", "other number", "other source", "not found", "no text"]
+priv const VERDICTS: [str; 6] = ["supported", "other number", "other source", "not found", "no text", "review words"]
 priv const INDENT: str = "\n              "
 
 priv fn plain(s: str) -> str {
@@ -16,8 +16,7 @@ priv fn review_label(r: Result) -> str {
     if r.verdict != "not found" { return r.verdict.clone() }
     if r.found is .Some(f) {
         if f.wrong_number { return "check number" }
-        if !f.differs.is_empty() { return "check change" }
-        return "review words"
+        return "check change"
     }
     "no passage"
 }
@@ -29,6 +28,7 @@ priv fn as_text(mut out: str, r: Result, report: str, path: str) {
     out.push("${r.claim} ")
     for n in r.cites { out.push("[$n]") }
     out.push("  ($report:${r.line})")
+    if label == "review words" { out.push("  ${plain(path)}:${r.source_line}\n"); return }
     if !r.no_text.is_empty() { out.push("${INDENT}no file for source "); list_numbers(mut out, r.no_text, false) }
     if !r.together.is_empty() { out.push("${INDENT}only together: source "); list_numbers(mut out, r.together, false) }
     else if r.found is .Some(f) && (r.verdict is "other source" | "no text") { out.push("${INDENT}source ${f.source} says it") }
@@ -137,12 +137,12 @@ priv fn as_json(mut out: str, r: Result, path: str) {
 }
 
 priv fn render(report: Report, mut c: Checker, files: Vec<File>, path: str, json: bool, mut m: Match) -> (str, u8) needs { Libm } {
-    let counts = [0u64, 0u64, 0u64, 0u64, 0u64]
+    let counts = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
     let body = ""
     let name = plain(basename(path))
     for i in 0..report.claims.len() {
         let r = check(mut c, report.claims[i], mut m)
-        for k in 0..5u64 { if r.verdict == VERDICTS[k] { counts[k] += 1 } }
+        for k in 0..VERDICTS.len() { if r.verdict == VERDICTS[k] { counts[k] += 1 } }
         let file = ""
         if r.found is .Some(f) { for x in files { if x.number == f.source { file = x.path.clone(); break } } }
         if json { if i > 0 { body.push(",") }; as_json(mut body, r, file) }
@@ -153,7 +153,7 @@ priv fn render(report: Report, mut c: Checker, files: Vec<File>, path: str, json
         let out = "{\n  \"report\": "
         json_string(mut out, path)
         out.push(",\n  \"counts\": {")
-        for k in 0..5u64 {
+        for k in 0..VERDICTS.len() {
             if k > 0 { out.push(",") }
             out.push("\n    \"${VERDICTS[k]}\": ${counts[k]}")
         }
@@ -164,18 +164,15 @@ priv fn render(report: Report, mut c: Checker, files: Vec<File>, path: str, json
     } else {
         body.push("\n$total claims: ")
         let first = true
-        for k in 0..5u64 {
+        for k in 0..VERDICTS.len() {
             if counts[k] == 0 { continue }
             if !first { body.push(", ") }
             body.push("${counts[k]} ${VERDICTS[k]}")
             first = false
         }
         body.push(".\n")
-        if counts[3] > 0 {
-            body.push("For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.\n")
-        }
         if report.bare > 0 { body.push("${report.bare} sentences cite nothing and were not checked.\n") }
         if report.listed > 0 { body.push("${report.listed} lines at the end were taken for the list of sources and not checked.\n") }
     }
-    (move body, if counts[0] == total { 0u8 } else { 1u8 })
+    (move body, if counts[0] + counts[5] == total { 0u8 } else { 1u8 })
 }

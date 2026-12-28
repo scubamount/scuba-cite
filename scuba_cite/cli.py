@@ -12,12 +12,12 @@ from . import __version__
 from .check import Checker
 from .read import claims, sources
 
-VERDICTS = ("supported", "other number", "other source", "not found", "no text")
+VERDICTS = ("supported", "other number", "other source", "not found", "no text", "review words")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scuba-cite", description="Find wrong numbers, names and sources in a report with citations.",
-                                     epilog="Exit code: 0 all claims are supported, 1 at least one is not, 2 nothing could be checked.")
+                                     epilog="Exit code: 0 no errors (wording notes allowed), 1 errors, 2 nothing checked.")
     parser.add_argument("report", type=Path, help="Markdown file with citations like [1]")
     parser.add_argument("sources", type=Path, help="folder with the text of source 1 in 1.txt or 01-name.md, and so on")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -49,13 +49,11 @@ def main(argv: list[str] | None = None) -> int:
         for r in results:
             print(as_text(r, args.report))
         print(f"\n{len(results)} claims: " + ", ".join(f"{counts[v]} {v}" for v in VERDICTS if counts[v]) + ".")
-        if counts["not found"]:
-            print("For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.")
         if bare:
             print(f"{bare} sentences cite nothing and were not checked.")
         if listed:
             print(f"{listed} lines at the end were taken for the list of sources and not checked.")
-    return 0 if counts["supported"] == len(results) else 1
+    return 0 if counts["supported"] + counts["review words"] == len(results) else 1
 
 
 def read_text(path: Path) -> str:
@@ -73,6 +71,8 @@ def as_text(r: dict, report: Path) -> str:
     cites = "".join(f"[{n}]" for n in r["cites"])
     label = r.get("review", r["verdict"])
     lines = [f"{label:12}  {r['claim']} {cites}  ({plain(report.name)}:{r['line']})"]
+    if label == "review words":
+        return f"{lines[0]}  {plain(r['file'])}:{r['source_line']}"
     if "no_text" in r:
         lines.append(f"no file for source {numbers('no_text')}")
     if "together" in r:

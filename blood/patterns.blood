@@ -1,0 +1,66 @@
+namespace cite
+
+// The patterns of scuba_cite, as Python has them after its own names are filled in.
+
+priv const MARK: Regex = regex(r#"\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\]"#)
+priv const MARKS: Regex = regex(r#"\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\](?:(?:[\s,;&/–-]|\band\b)*\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\])*"#)
+priv const ENTRY: Regex = regex(r#"(?m)^[ \t]*\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\](?::|(?![ \t]*(?:[a-z]+[\s,]|[.,;)])))"#)
+priv const SOURCES: Regex = regex(r#"(?i)\W*(?:\d+\W+)?(?:sources?|references?|bibliography|citations?|works cited|footnotes?|source (?:list|index))\W*$"#)
+priv const END: Regex = regex(r#"(?x)[.!?]["'”’)\]]*(?:[\s,;–-]*\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\])*(?=\s+(?!\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\])["'“‘(\[]*[A-Z0-9]) | (?<=\])[.!?](?=\s)"#)
+priv const SHORT_FORM: Regex = regex(r#"\b(?:(?:(?<!\d )|(?<=\d{4} ))[A-Za-z]|Mr|Mrs|Ms|Dr|Prof|Gov|Gen|Sen|Rep|Rev|Capt|Col|Lt|Sgt|St|Mt|vs|ca|approx|[Ff]igs?|Inc|Ltd|Co|Corp|Bros|Jr|Sr|etc|al)$"#)
+priv const COUNTED: Regex = regex(r#"\b(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[Nn]os?|[Vv]ol|pp)$"#)
+priv const DIGIT: Regex = regex(r#"\s*\d"#)
+priv const QUOTED: Regex = regex(r#"\s*(?:>\s*)*"#)
+priv const ITEM: Regex = regex(r#"\s*(?:>\s*)*(?:[-+•]|\d{1,3}[.)])\s+"#)
+priv const ADDRESS: Regex = regex(r#"\s*\[\s*\^?\d{1,3}(?:\s*[-–,;]\s*\^?\d{1,3})*\s*\]:"#)
+priv const RANGE: Regex = regex(r#"(\d+)(?:\]?\s*[-–]\s*\[?\s*\^?(\d+))?"#)
+priv const SEE: Regex = regex(r#"\((?:see|cf\.?)?\s*\)"#)
+priv const STOPS: Regex = regex(r#"\s+([.,;:!?])"#)
+priv const HASHES: Regex = regex(r#"\s{0,3}(#{1,6})\s"#)
+priv const RULE: Regex = regex(r#"[\s|:=-]*"#)
+priv const WORDY: Regex = regex(r#"[^\W\d_]{2,}"#)
+priv const LONG_WORD: Regex = regex(r#"\w{3,}"#)
+priv const FILE_NUMBER: Regex = regex(r#"0*(\d{1,3})(?![^\W_])"#)
+
+// Marks of Markdown and HTML.
+priv const PAGE_HEAD: Regex = regex(r#"\A---\n.*?\n---(?=\n)"#)
+priv const CODE: Regex = regex(r#"(?ms)^ *(```|~~~).*?(?:^ *\1.*?$|\Z)"#)
+priv const COMMENT: Regex = regex(r#"(?s)<!--.*?(?:-->|\Z)"#)
+priv const INLINE: Regex = regex(r#"`[^`\n]+`"#)
+priv const PICTURE: Regex = regex(r#"!\[[^\]]*\]\([^)]*\)"#)
+priv const LINK: Regex = regex(r#"\[(\[[^\[\]]*\]|[^\[\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s[^()]*)?\)"#)
+priv const LINK_NUMBER: Regex = regex(r#"\^?\d{1,3}"#)
+priv const TAG: Regex = regex(r#"</?[A-Za-z][^<>]*>|https?://[^\s\[\]<>)]+"#)
+priv const STAR: Regex = regex(r#"(?m)^([ \t>]*)\*(?=\s)"#)
+priv const SIGNS: Regex = regex(r#"\\(?=[^\w\s])|\*|~~|(?<!\w)_+|_+(?!\w)"#)
+
+// Numbers, dates and units.
+priv const SPREAD: Regex = regex(r#"(?i)(?<![\d.,])(?!(?:1\d|20)\d\d\b)(\d[\d.,]*)(?=\s*(?:to|and|or|-|–)\s*[$€£¥]?\d[\d.,]*\s*(dozen|hundred|thousand|million|billion|trillion)\b)"#)
+priv const NUMBER: Regex = regex(r#"(?ix)(?<![\w.,])(?:
+    (?P<money>[$€£¥])?(?P<digits>\d[\d,]*(?:\.\d+)?)(?:(?P<letter>(?-i:[kKmMB]|bn))(?!\w))?
+  | (?P<ten>twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?P<one>one|two|three|four|five|six|seven|eight|nine))? | (?P<small>zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen) | an?(?=\ (?:dozen|hundred|thousand|million|billion|trillion)\b)
+  )(?P<scales>(?:[ -](?:dozen|hundred|thousand|million|billion|trillion))*)(?!\w)"#)
+priv const UNIT: Regex = regex(r#"(?<=\d)(?!(?<=[12]\d\d0)s)[\s-]?(?:(square|cubic|sq\.?|cu\.?)\s)?(kcal|mbar|kbit|Mbit|Gbit|kWh|MWh|GWh|TWh|cal|kHz|MHz|GHz|THz|hPa|kPa|MPa|bar|bit|mcg|lbs|sec|min|mph|nm|μm|mm|cm|dm|km|ng|μg|mg|kg|μl|ml|cl|dl|hl|μL|mL|cL|dL|hL|ns|μs|ms|μV|mV|kV|MV|μA|mA|kA|mW|kW|MW|GW|TW|Wh|kJ|MJ|GJ|TJ|Hz|Pa|kB|MB|GB|TB|KB|ug|lb|oz|ft|yd|mi|ha|dB|°C|°F|m|g|l|(?<!-)L(?!-|\.\s?[A-Z])|s|(?<!-)V(?!-|\.\s?[A-Z])|(?<!-)A(?!-|\.\s?[A-Z])|(?<!-)W(?!-|\.\s?[A-Z])|(?<!-)J(?!-|\.\s?[A-Z])|(?<!-)B(?!-|\.\s?[A-Z])|t|h|(?<!-)C(?!-|\.\s?[A-Z])|(?<!-)F(?!-|\.\s?[A-Z])|°|\$|€|£|¥)([23])?(?:/(kcal|mbar|kbit|Mbit|Gbit|kWh|MWh|GWh|TWh|cal|kHz|MHz|GHz|THz|hPa|kPa|MPa|bar|bit|mcg|lbs|sec|min|mph|nm|μm|mm|cm|dm|km|ng|μg|mg|kg|μl|ml|cl|dl|hl|μL|mL|cL|dL|hL|ns|μs|ms|μV|mV|kV|MV|μA|mA|kA|mW|kW|MW|GW|TW|Wh|kJ|MJ|GJ|TJ|Hz|Pa|kB|MB|GB|TB|KB|ug|lb|oz|ft|yd|mi|ha|dB|°C|°F|m|g|l|(?<!-)L(?!-|\.\s?[A-Z])|s|(?<!-)V(?!-|\.\s?[A-Z])|(?<!-)A(?!-|\.\s?[A-Z])|(?<!-)W(?!-|\.\s?[A-Z])|(?<!-)J(?!-|\.\s?[A-Z])|(?<!-)B(?!-|\.\s?[A-Z])|t|h|(?<!-)C(?!-|\.\s?[A-Z])|(?<!-)F(?!-|\.\s?[A-Z])|°|\$|€|£|¥|[a-z]{3,})([23])?)?(?![\w'/])"#)
+priv const DATE: Regex = regex(r#"\b(January|February|March|April|May|June|July|August|September|October|November|December|Sept|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.? (\d\d?)(?:st|nd|rd|th)?\b(?![.:,]?\d)(?:,? (?=\d{4}\b))?"#)
+priv const TOKEN: Regex = regex(r#"(?x)
+    (?:(?<![\w)\]])-)? (?:\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)? | \d+(?:[.:]\d+)*) (?:(?:st|nd|rd|th|'?s)\b)?
+  | [^\W\d_]+ (?:'[^\W\d_]+)*
+  | ~"#)
+priv const QUOTE: Regex = regex(r#"(?x)(?<!\w)["“„«»][^"“”„«»]+["“”«»]
+                     | (?<![\w'’])['‘](?!\d)(?:[^'‘’]|(?<=\w)['’](?=\w))+['’](?!\w)            # an apostrophe is no quotation mark
+                   "#)
+priv const THIN_BLANK: Regex = regex(r#"(?<=\d)[   ](?=\d{3}(?!\d))"#)
+priv const COMMA: Regex = regex(r#"(?<![\w.,])(\d{1,3}(?:\.\d{3})+|\d+),(\d+)(?![\w.,]*\d)"#)
+priv const CUBED: Regex = regex(r#"(?<=m)³"#)
+priv const SQUARED: Regex = regex(r#"(?<=m)²"#)
+priv const CARBON: Regex = regex(r#"\bCO[2₂]"#)
+priv const DOTTED: Regex = regex(r#"\b(?:[A-Z]\.){2,}"#)
+priv const ACCORDING: Regex = regex(r#"(?i)\baccording to\b"#)
+priv const ISO_DATE: Regex = regex(r#"\b(\d{4})-(0[1-9]|1[0-2])-([0-3]\d)\b"#)
+priv const VERSION: Regex = regex(r#"\b[vV](?=\d)"#)
+priv const PERCENT: Regex = regex(r#"%|\bper cent\b"#)
+priv const NOON: Regex = regex(r#"(?<=\d)\s?([ap])\.?m\b"#)
+priv const DEGREES: Regex = regex(r#"\b(?:Celsius|Fahrenheit)\b"#)
+priv const WATT_HOURS: Regex = regex(r#"(?<=watt)[ -]hours?\b"#)
+priv const POWER: Regex = regex(r#"(?<=\b[kcdm]m)[23]\b|(?<=\bm)[23]\b"#)
+priv const CUT: Regex = regex(r#"…|\.\.\.|\[[^\]]*\]"#)

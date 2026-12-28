@@ -1,0 +1,412 @@
+namespace cite
+
+// What stands near what in a sentence: the unit, the noun, the year and the small words that go with a number or a name.
+// The same steps as scuba_cite/near.py. A set is a short list without doubles, and its order says nothing.
+
+priv const SPAN: u64 = 3        // so many words on each side tell what a number or a name is about
+priv const REACH: u64 = 20      // a label is not farther away
+priv const LEFT: u32 = 1073741824       // added to a word: it stands right before
+priv const RIGHT: u32 = 2147483648      // added to a word: it stands right after
+priv const OPENS: u32 = 4294967294      // nothing with content stands before it
+
+// The sorts of numbers. Only numbers of one sort can stand for each other. 0 is no number.
+priv const PLAIN: u8 = 1
+priv const YEAR: u8 = 2
+priv const SHARE: u8 = 3
+priv const MONTH: u8 = 4
+
+// A name in a sentence, from its first word to behind its last one.
+@derive(Copy)
+priv struct Name { from: u64, to: u64, initials: u32 }
+
+// A small word that compares: 10 times its group, and its side.
+@derive(Copy)
+priv struct Small { at: u64, side: u8 }
+
+// One sentence, list item, table row or heading of a source, or a claim.
+priv struct Sentence {
+    line: u64 = 0
+    part: u32 = 0                   // sentences under different headings never form one passage
+    form: Form
+    text: str = ""
+    tokens: Vec<Token>
+    above: Vec<u32> = []            // the title, the heading, and what introduces the list or table that it is in
+    names: Vec<Name> = []
+    keys: Vec<u32> = []
+    spelled: Vec<u32> = []
+    initials: str = ""
+    cells: Vec<u32> = []            // the column of each word in a table row
+    sorts: Vec<u8> = []             // of each word
+    numbers: Vec<u64> = []
+    denies: bool = false
+    small: Vec<Small> = []
+}
+
+priv struct Book {
+    words: Words
+    all: Vec<Sentence> = []
+}
+
+priv fn put(mut set: Vec<u32>, x: u32) { if !has(set, x) { set.push(x) } }
+
+priv fn common(a: [u32], b: [u32]) -> u64 {
+    let n: u64 = 0
+    for i in 0..a.len() { if has(b, a[i]) { n += 1 } }
+    n
+}
+
+priv fn meet(a: [u32], b: [u32]) -> bool {
+    for i in 0..a.len() { if has(b, a[i]) { return true } }
+    false
+}
+
+priv fn all_in(a: [u32], b: [u32]) -> bool {
+    for i in 0..a.len() { if !has(b, a[i]) { return false } }
+    true
+}
+
+priv fn sentence(w: Words, move tokens: Vec<Token>, form: Form) -> Sentence {
+    let s = Sentence { form, tokens: move tokens }
+    let column: u32 = 0
+    for i in 0..s.tokens.len() {
+        let t = s.tokens[i]
+        if form == .Row { column += t.gap.bars; s.cells.push(column) }
+        s.sorts.push(sort_of(w, s.tokens, i))
+        if t.sort == .Number { s.numbers.push(i) }
+        if t.sort != .Stop { put(mut s.keys, t.key) }
+        if t.sort == .Word {
+            put(mut s.spelled, t.name)
+            std.text.push_scalar(mut s.initials, t.initial)
+        }
+        if t.denies { s.denies = true }
+        let side = compares(w, s.tokens, i)
+        if side > 0 { s.small.push(Small { at: i, side }) }
+    }
+    s
+}
+
+// Numbers.
+
+priv fn sort_of(w: Words, ts: [Token], i: u64) -> u8 {
+    if ts[i].sort != .Number { return 0 }
+    if ts[i].month { return MONTH }
+    let u = unit(w, ts, i)
+    if u.from < u.to && w.at(ts[u.from].key).percent { return SHARE }
+    if w.at(ts[i].raw).year { YEAR } else { PLAIN }
+}
+
+// The unit right after a number: 'kg', 'square metres', 'degrees celsius', 'euros a year'. In 'from 17 to 22 degrees' both have it.
+priv fn unit(w: Words, ts: [Token], i: u64) -> Span {
+    let n = ts.len()
+    if i + 2 < n && (ts[i + 1].raw == TO || ts[i + 1].raw == AND || ts[i + 1].raw == OR) && ts[i + 2].sort == .Number {
+        if ts[i + 2].month || w.at(ts[i].raw).year { return Span { from: i, to: i } }
+        return own_unit(w, ts, i + 2)
+    }
+    own_unit(w, ts, i)
+}
+
+priv fn own_unit(w: Words, ts: [Token], i: u64) -> Span {
+    let begin = i + 1
+    let last = std.num.min(ts.len(), i + 6)
+    let none = Span { from: begin, to: begin }
+    if begin >= last { return none }
+    let size: u64 = if ts[begin].key == SQUARE || ts[begin].key == CUBIC || ts[begin].key == NAUTICAL { 1 } else { 0 }
+    if begin + size >= last { return none }
+    if !w.at(ts[begin + size].key).unit && !(ts[begin].sort == .Word && w.at(ts[begin].raw).size < 3) { return none }
+    let end = begin + size + 1
+    if end < last && (ts[end].raw == CELSIUS || ts[end].raw == FAHRENHEIT || ts[end].raw == POINT || ts[end].raw == POINTS) { end += 1 }
+    else if end + 1 < last && is_per(ts[end].raw) && ts[end].gap.space && w.at(ts[end + 1].key).unit { end += 2 }
+    Span { from: begin, to: end }
+}
+
+priv fn is_per(raw: u32) -> bool { raw == A || raw == AN || raw == EACH || raw == EVERY || raw == PER }
+
+priv fn unit_keys(w: Words, ts: [Token], i: u64) -> Vec<u32> {
+    let u = unit(w, ts, i)
+    let out: Vec<u32> = []
+    for k in u.from..u.to { if !is_per(ts[k].raw) { out.push(ts[k].key) } }
+    out
+}
+
+// 40 metres are not 40 feet.
+priv fn same_unit(b: Book, said: Sentence, i: u64, s: Sentence, k: u64) -> bool {
+    let mine = unit_keys(b.words, said.tokens, i)
+    let theirs = unit_keys(b.words, s.tokens, k)
+    if !s.cells.is_empty() && !mine.is_empty() && theirs.is_empty() {       // in a table the row or the column can have the unit
+        let labels = false
+        for x in belongs(b, s, k).counts {
+            let word = b.words.at(x)
+            if word.unit && !word.time {
+                if has(mine, x) { return true }
+                labels = true
+            }
+        }
+        return !labels
+    }
+    for n in 0..std.num.min(mine.len(), theirs.len()) { if mine[n] != theirs[n] { return false } }
+    true
+}
+
+// The 40 of 'BW-40' is a part of a name. It is not the 40 of '40 litres'.
+priv fn same_label(w: Words, a: [Token], i: u64, b: [Token], k: u64) -> bool {
+    let x = letters(w, a, i)
+    let y = letters(w, b, k)
+    x == y || (k > 0 && x == b[k - 1].key) || (i > 0 && y == a[i - 1].key)
+}
+
+priv fn letters(w: Words, ts: [Token], n: u64) -> u32 {
+    if n == 0 || ts[n - 1].sort == .Number || w.at(ts[n].raw).dated { return NONE }
+    if ts[n].gap.empty || (ts[n].gap.dash && ts[n - 1].capital) { ts[n - 1].key } else { NONE }
+}
+
+// The 86 and the 64 of 'x86-64' are parts of a name.
+priv fn in_name(ts: [Token], at: u64) -> bool {
+    let i = at
+    while i > 0 && (ts[i].gap.empty || ts[i].gap.dash) {
+        if ts[i - 1].sort != .Number { return true }
+        i -= 1
+    }
+    false
+}
+
+// The words before a number that make it the end of a range: 'more than'.
+priv fn limit(w: Words, ts: [Token], i: u64) -> str {
+    if i == 0 || ts[i].gap.pause { return "" }
+    let last = w.text(ts[i - 1].low)
+    if !(last is "than" | "over" | "above" | "least" | "under" | "below" | "most" | "to") { return "" }
+    if i > 2 {
+        let words = "${w.text(ts[i - 3].low)} ${w.text(ts[i - 2].low)} $last"
+        if !limit_of(words).is_empty() { return words }
+    }
+    if i > 1 {
+        let words = "${w.text(ts[i - 2].low)} $last"
+        if !limit_of(words).is_empty() { return words }
+    }
+    if limit_of(last).is_empty() { "" } else { last.to_owned() }
+}
+
+// Does the text give just this number, without 'about' before it or 'or more' after it?
+priv fn exact(w: Words, ts: [Token], i: u64) -> bool {
+    for back in 1..5u64 {
+        if back > i { break }
+        let t = ts[i - back]
+        if back < 3 && (t.low == THAN || w.at(t.low).round > 0) { return false }
+        if t.low == BETWEEN { return false }
+        if back < 4 && (w.text(t.key) is "pas" | "exceed" | "surpas" | "top") { return false }
+    }
+    if i + 1 < ts.len() && ts[i + 1].gap.plus { return false }
+    let u = unit(w, ts, i)
+    let from = i + 1 + (u.to - u.from)
+    for k in from..std.num.min(from + 2, ts.len()) {
+        if k + 1 >= ts.len() { break }
+        if (ts[k].raw == AND || ts[k].raw == OR) &&
+            (w.text(ts[k + 1].raw) is "above" | "below" | "fewer" | "less" | "more" | "older" | "over" | "under" | "up" | "younger") { return false }
+    }
+    true
+}
+
+// A name, or a number with its unit, for people to read.
+priv fn phrase(w: Words, ts: [Token], from: u64, to: u64) -> str {
+    if ts[from].sort != .Number {
+        let out = ""
+        for i in from..to {
+            if i > from { out.push(" ") }
+            out.push(w.text(ts[i].raw))
+        }
+        return out
+    }
+    let out = with_commas(w.text(ts[from].raw))
+    let u = unit(w, ts, from)
+    for i in u.from..u.to {
+        out.push(" ")
+        out.push(w.text(ts[i].raw))
+    }
+    out
+}
+
+// 12000 is 12,000.
+priv fn with_commas(raw: str) -> str {
+    let t = runes(raw)
+    if t.len() < 5 { return string(t) }
+    for c in t { if !is_digit(c) { return string(t) } }
+    let from: u64 = 0
+    while from + 1 < t.len() && digit(t[from]) == 0 { from += 1 }
+    let out: Vec<u32> = []
+    for i in from..t.len() {
+        if i > from && (t.len() - i) % 3 == 0 { out.push(',') }
+        out.push('0' + digit(t[i]))
+    }
+    string(out)
+}
+
+// The words and the year that a number goes with.
+priv struct Beside {
+    word: Vec<u32> = []     // 'old' in '18 old doughs': the one right beside it
+    counts: Vec<u32> = []   // 'old' and 'dough'
+    year: Vec<u32> = []     // 2024 in '18 doughs in 2024'
+    event: Vec<u32> = []    // 'began' in 'began on 3 March', for dates
+    label: Vec<u32> = []    // 'Saturday' in the list item 'Saturday: 10:00 to 14:00'. In a claim: all words since the number before.
+}
+
+priv struct Labels { row: Vec<u32> = [], column: Vec<u32> = [] }
+
+priv fn belongs(b: Book, s: Sentence, i: u64) -> Beside {
+    let ts = s.tokens.view_of()
+    let n = ts.len()
+    let out = Beside {}
+    if !s.cells.is_empty() {
+        let Labels { row, column } = in_table(b, s, i)
+        out.counts = move row
+        for x in column { put(mut out.counts, x) }
+        return out
+    }
+    let begin: u64 = 0
+    let end: u64 = 0
+    if s.form == .Item {
+        for k in 0..i + 1 { if ts[k].gap.colon { end = k; break } }
+    } else if s.form == .Claim {
+        begin = if i > REACH { i - REACH } else { 0 }
+        end = std.num.min(n, i + REACH)
+        let first = begin
+        for back in 1..i - first { if s.sorts[i - back] == s.sorts[i] && !in_name(ts, i - back) { begin = i - back; break } }
+        for k in i + 1..end { if ts[k].gap.pause || b.words.at(ts[k].low).clause { end = k; break } }
+    }
+    for k in begin..end { if ts[k].sort != .Stop && k != i && s.sorts[k] != YEAR { put(mut out.label, ts[k].key) } }
+    let year = s.sorts[i] == YEAR
+    if year || (i + 1 < n && ts[i + 1].month) {
+        if goes_before(ts, i, 2) is .Some(k) { if ts[k].sort == .Word { out.event.push(ts[k].key) } }
+    }
+    if year { return out }
+    let u = unit(b.words, ts, i)
+    let from = i + 1 + (u.to - u.from)
+    if from < n && (ts[from].raw == OF || ts[from].raw == MOST) {        // '187 of them work', 'the 200 most used plugins'
+        from += if from + 1 < n && (b.words.text(ts[from + 1].raw) is "her" | "his" | "its" | "our" | "the" | "their" | "them" | "these" | "those" | "us" | "you") { 2 } else { 1 }
+    }
+    for k in from..std.num.min(from + SPAN, n) {
+        if ts[k].gap.pause || !(ts[k].sort == .Word || ts[k].month) { break }
+        if k == from { out.word.push(ts[k].key) }
+        put(mut out.counts, ts[k].key)
+    }
+    let when = year_of(b.words, s, i)
+    if when != NONE { out.year.push(when) }
+    out
+}
+
+// What the row of a number in a table says, and what the first row says about its column.
+priv fn in_table(b: Book, s: Sentence, i: u64) -> Labels {
+    let out = Labels {}
+    for k in 0..s.tokens.len() {
+        let t = s.tokens[k]
+        if t.sort == .Word || (t.sort == .Number && k != i && (s.sorts[k] == YEAR || s.cells[k] == s.cells[0])) { put(mut out.row, t.key) }
+    }
+    for h in s.above {
+        let head = b.all[h.to_u64()]
+        for k in 0..head.cells.len() { if head.cells[k] == s.cells[i] && head.tokens[k].sort != .Stop { put(mut out.column, head.tokens[k].key) } }
+    }
+    out
+}
+
+// The year of a number: 'in 2024' after it, or before it in the same part of the sentence.
+priv fn year_of(w: Words, s: Sentence, i: u64) -> u32 {
+    let ts = s.tokens.view_of()
+    for k in i + 1..std.num.min(ts.len(), i + 9) {
+        if ts[k].gap.pause || w.at(ts[k].low).clause || s.sorts[k] == PLAIN || s.sorts[k] == SHARE { break }
+        if s.sorts[k] == YEAR { return ts[k].key }
+    }
+    for back in 1..std.num.min(i, 8) + 1 {
+        let k = i - back
+        if ts[k + 1].gap.pause || w.at(ts[k].low).clause || s.sorts[k] == PLAIN || s.sorts[k] == SHARE { break }
+        if s.sorts[k] == YEAR { return ts[k].key }
+    }
+    NONE
+}
+
+// The words in its part of the sentence, up to the next number on each side, and the small words right beside it.
+priv fn part(w: Words, s: Sentence, from: u64, to: u64) -> Vec<u32> {
+    let ts = s.tokens.view_of()
+    let out: Vec<u32> = []
+    if from > 0 && s.sorts[from - 1] == 0 { out.push(LEFT + ts[from - 1].key) }
+    for back in 1..std.num.min(from, REACH - 1) + 1 {
+        let k = from - back
+        if ts[k + 1].gap.pause || w.at(ts[k].low).clause { break }
+        if ts[k].sort != .Stop { put(mut out, ts[k].key) }
+        if s.sorts[k] != 0 && s.sorts[k] != MONTH { break }
+    }
+    if to < ts.len() && s.sorts[to] == 0 { out.push(RIGHT + ts[to].key) }
+    for k in to..std.num.min(ts.len(), from + REACH) {
+        if ts[k].gap.pause || w.at(ts[k].low).clause { break }
+        if ts[k].sort != .Stop { put(mut out, ts[k].key) }
+        if s.sorts[k] != 0 && s.sorts[k] != MONTH { break }
+    }
+    out
+}
+
+// Does the sentence say what a number is about? In 'the south dock 9' and in '3 in 2021' it does not.
+priv fn has_word(b: Book, s: Sentence, i: u64) -> bool {
+    if s.sorts[i] == YEAR { return if goes_before(s.tokens, i, 2) is .Some(k) { s.tokens[k].sort == .Word } else { true } }
+    let u = unit(b.words, s.tokens, i)
+    u.from < u.to || !belongs(b, s, i).counts.is_empty()
+}
+
+// Words.
+
+// The nearest words on both sides.
+priv fn around(ts: [Token], from: u64, to: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n: u64 = 0
+    for back in 1..std.num.min(from, 4 * SPAN) + 1 {
+        if ts[from - back].sort == .Stop { continue }
+        put(mut out, ts[from - back].key)
+        n += 1
+        if n == SPAN { break }
+    }
+    n = 0
+    for k in to..std.num.min(ts.len(), to + 4 * SPAN) {
+        if ts[k].sort == .Stop { continue }
+        put(mut out, ts[k].key)
+        n += 1
+        if n == SPAN { break }
+    }
+    out
+}
+
+// The word on each side, at most two steps away. What opens a sentence has its beginning on the left.
+priv fn sides_of(w: Words, ts: [Token], from: u64, to: u64) -> (u32, u32) {
+    let left = NONE
+    let right = NONE
+    let begins = for k in 0..from { if ts[k].sort != .Stop { break false } } else { true }
+    if begins && !w.at(ts[to - 1].raw).quote { left = OPENS }
+    for back in 1..std.num.min(from, 2) + 1 { if ts[from - back].sort != .Stop { left = ts[from - back].key; break } }
+    for k in to..std.num.min(ts.len(), to + 2) { if ts[k].sort != .Stop { right = ts[k].key; break } }
+    (left, right)
+}
+
+// The next word with content on one side, up to a comma or full stop.
+priv fn goes_before(ts: [Token], i: u64, reach: u64) -> Option<u64> {
+    for back in 1..std.num.min(i, reach) + 1 {
+        if ts[i - back + 1].gap.pause { break }
+        if ts[i - back].sort != .Stop { return .Some(i - back) }
+    }
+    .None
+}
+
+priv fn goes_after(ts: [Token], i: u64, reach: u64) -> Option<u64> {
+    for k in i + 1..std.num.min(ts.len(), i + reach + 1) {
+        if ts[k].gap.pause { break }
+        if ts[k].sort != .Stop { return .Some(k) }
+    }
+    .None
+}
+
+// The group and the side of a small word that compares. 'No more' is 'less', and 'almost all' is not 'all'.
+priv fn compares(w: Words, ts: [Token], i: u64) -> u8 {
+    let low = ts[i].low
+    let side = w.at(low).compare
+    if side == 0 { return 0 }
+    let before = if i > 0 { ts[i - 1].low } else { NONE }
+    if before == AT && (low == LEAST || low == MOST) { return if low == LEAST { 10 } else { 11 } }
+    if (low == EACH || low == EVERY) && i + 1 < ts.len() && w.at(ts[i + 1].key).time { return 0 }        // 'every year' is no part of a whole
+    if (low == MORE || low == FEWER || low == LESS) && (before == NO || before == NOT) { return if side == 10 { 11 } else { 10 } }
+    if (low == ALL || low == EVERY || low == EACH || low == ONLY) && (before == ALMOST || before == NEARLY || before == NOT) { return side / 10 * 10 + 9 }
+    side
+}

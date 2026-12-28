@@ -1,0 +1,149 @@
+namespace cite
+
+priv const USAGE: str = "usage: scuba-cite [-h] [--json] [--version] report sources\n"
+priv const HELP: str = r#"
+Find wrong numbers, names and sources in a report with citations.
+
+positional arguments:
+  report      Markdown file with citations like [1]
+  sources     folder with the text of source 1 in 1.txt or 01-name.md, and so
+              on
+
+options:
+  -h, --help  show this help message and exit
+  --json      print the result as JSON
+  --version   show program's version number and exit
+
+Exit code: 0 all claims are supported, 1 at least one is not, 2 nothing could
+be checked.
+"#
+
+priv struct File { number: u64, name: str, path: str }
+priv struct Invalid { message: str }
+priv struct Usage { message: str }
+
+priv fn basename(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    path[i..].clone()
+}
+
+// Path removes doubled separators and dots, but not '..' across a possible link.
+priv fn normal(path: str) -> str {
+    let out = if path.starts_with("//") && !path.starts_with("///") { "//" } else if path.starts_with("/") { "/" } else { "" }
+    for part in std.text.split_views(path, "/") {
+        if part.is_empty() || part == "." { continue }
+        if !out.is_empty() && !out.ends_with("/") { out.push("/") }
+        out.push(part)
+    }
+    if out.is_empty() { "." } else { move out }
+}
+
+priv fn io_error(path: str, kind: std.sys.IoKind) -> Invalid {
+    let code: i32 = match kind {
+        .NotFound => 2, .Denied => 13, .Exists => 17, .NotDir => 20, .IsDir => 21,
+        .Invalid => 22, .Other(n) => n, .NotEmpty => 66, .TimedOut => 60, .BrokenPipe => 32,
+        .UnexpectedEof => 5, .WouldBlock => 35
+    }
+    let e = std.os.Errno { code }
+    Invalid { message: "[Errno $code] ${e.message()}: ${quoted(path)}" }
+}
+
+priv fn load(path: str) -> Vec<u32> needs { std.sys.Fs } fails { Invalid } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail io_error(path, kind) }
+    let text = std.text.from_utf8_lossy(data)
+    let from: u64 = if text.starts_with("﻿") { 3 } else { 0 }
+    if text.contains("\r") { text = text.replace("\r\n", "\n").replace("\r", "\n") }
+    let out: Vec<u32> = Vec.with_capacity(text.len() - from)
+    say(mut out, text[from..])
+    out
+}
+
+priv fn sources(folder: str, mut m: Match) -> Vec<File> needs { std.os.Libc } fails { Invalid } {
+    let dir = std.os.DirFd.open_dir(folder) catch { std.os.Errno { code } => fail io_error(folder, .Other(code)) }
+    defer dir.close_quiet()
+    let entries = dir.list_dir() catch { std.os.Errno { code } => fail io_error(folder, .Other(code)) }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let out: Vec<File> = []
+    for entry in entries {
+        let name = entry.name
+        let low = std.text.ascii_lower_str(name)
+        if !low.ends_with(".txt") && !low.ends_with(".md") { continue }
+        let raw = runes(name)
+        if !FILE_NUMBER.here(raw, 0, mut m) { continue }
+        let number = value(raw[m.start(1)..m.end(1)])
+        let path = if folder == "." { name.clone() } else if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" }
+        // Fs.stat describes the link itself. Path.is_file checks its target.
+        if entry.kind != .File {
+            let target = dir.fstatat(name, 0) catch { std.os.Errno { .. } => continue }
+            if (std.sys.stat_mode(target) & 0xf000) != 0x8000 { continue }
+        }
+        for f in out {
+            if f.number == number { fail Invalid { message: "two files for source $number: ${f.name} and $name" } }
+        }
+        out.push(File { number, name: name.clone(), path: move path })
+    }
+    out
+}
+
+priv fn run(args: Vec<str>) -> (str, u8) needs { std.sys.Fs, std.os.Libc, Libm } fails { Invalid, Usage } {
+    let json = false
+    let options = true
+    let paths: Vec<str> = []
+    let extra: Vec<str> = []
+    for arg in args {
+        if options && arg == "--" { options = false; continue }
+        if options && arg.len() > 1 && arg.starts_with("-") {
+            let end: u64 = 0
+            while end < arg.len() && arg.byte(end) != '=' { end += 1 }
+            let option = arg[0..end]
+            let long = arg.starts_with("--")
+            if option == "--" { fail Usage { message: "ambiguous option: $arg could match --help, --json, --version" } }
+            let help = (long && "--help".starts_with(option)) || arg.starts_with("-h")
+            let version = long && "--version".starts_with(option)
+            let output = long && "--json".starts_with(option)
+            if help || version || output {
+                if end < arg.len() && (long || end == 2) {
+                    let flag = if help { "-h/--help" } else if version { "--version" } else { "--json" }
+                    fail Usage { message: "argument $flag: ignored explicit argument ${quoted(arg[end + 1..])}" }
+                }
+                if help { return ("$USAGE$HELP", 0u8) }
+                if version { return ("0.1.1\n", 0u8) }
+                json = true
+                continue
+            }
+            let t = runes(arg)
+            let digit_at: u64 = if t[1] == '.' { 2 } else { 1 }
+            if !arg.contains(" ") && !(digit_at < t.len() && is_digit(t[digit_at])) { extra.push(arg.clone()); continue }
+        }
+        if paths.len() < 2 { paths.push(normal(arg)) } else { extra.push(arg.clone()) }
+    }
+    if paths.len() != 2 {
+        let missing = if paths.is_empty() { "report, sources" } else { "sources" }
+        fail Usage { message: "the following arguments are required: $missing" }
+    }
+    if !extra.is_empty() { fail Usage { message: "unrecognized arguments: ${std.text.join(extra, " ")}" } }
+    let m = Match {}
+    let report = claims(load(paths[0])?, mut m)
+    let files = sources(paths[1], mut m)?
+    if report.claims.is_empty() { fail Invalid { message: "no citation like [1] in ${paths[0]}" } }
+    if files.is_empty() { fail Invalid { message: "no file like 1.txt or 01-name.md in ${paths[1]}" } }
+    let b = Book { words: Words.start() }
+    let list: Vec<Source> = []
+    for f in files { list.push(Source { number: f.number, whole: read(mut b, load(f.path)?, mut m) }) }
+    let c = checker(move b, move list)
+    render(report, mut c, files, paths[0], json, mut m)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Libm } {
+        let (out, status) = run(std.os.args()) catch {
+            Usage { message } => { std.sys.Stdio.eprintln("${USAGE}scuba-cite: error: $message"); return 2 }
+            Invalid { message } => { std.sys.Stdio.eprintln("scuba-cite: ${plain(message)}"); return 2 }
+        }
+        std.sys.Stdio.write_out(out) catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("scuba-cite: ${kind.message()}"); return 2 }
+        }
+        status
+    }
+}

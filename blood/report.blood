@@ -1,0 +1,181 @@
+namespace cite
+
+priv const VERDICTS: [str; 5] = ["supported", "other number", "other source", "not found", "no text"]
+priv const INDENT: str = "\n              "
+
+priv fn plain(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { out.push("?") }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+priv fn review_label(r: Result) -> str {
+    if r.verdict != "not found" { return r.verdict.clone() }
+    if r.found is .Some(f) {
+        if f.wrong_number { return "check number" }
+        if !f.differs.is_empty() { return "check change" }
+        return "review words"
+    }
+    "no passage"
+}
+
+priv fn as_text(mut out: str, r: Result, report: str, path: str) {
+    let label = review_label(r)
+    out.push(label)
+    for _ in label.len()..14 { out.push(" ") }
+    out.push("${r.claim} ")
+    for n in r.cites { out.push("[$n]") }
+    out.push("  ($report:${r.line})")
+    if !r.no_text.is_empty() { out.push("${INDENT}no file for source "); list_numbers(mut out, r.no_text, false) }
+    if !r.together.is_empty() { out.push("${INDENT}only together: source "); list_numbers(mut out, r.together, false) }
+    else if r.found is .Some(f) && (r.verdict is "other source" | "no text") { out.push("${INDENT}source ${f.source} says it") }
+    if !r.not_found_in.is_empty() { out.push("${INDENT}not found in source "); list_numbers(mut out, r.not_found_in, false) }
+    if r.found is .Some(f) {
+        for pair in f.differs {
+            out.push("${INDENT}claim: ${pair.claim}, source: ")
+            if pair.source.is_empty() { out.push("not word for word") } else { out.push(pair.source) }
+        }
+        let first = true
+        for word in f.missing {
+            let there = for pair in f.differs { if pair.claim == word { break true } } else { false }
+            if there { continue }
+            if first { out.push("${INDENT}not in the passage: "); first = false } else { out.push(", ") }
+            out.push(word)
+        }
+        for i in 0..r.elsewhere.len() {
+            if i == 0 { out.push("${INDENT}in another passage: ") } else { out.push(", ") }
+            out.push("${r.elsewhere[i].what} in line ${r.elsewhere[i].line}")
+        }
+        if !(r.verdict is "supported" | "no text") { out.push("$INDENT${plain(path)}:${r.source_line}: ${r.text}") }
+    }
+    out.push("\n")
+}
+
+priv fn json_string(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 9 { out.push("\\t") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 13 { out.push("\\r") }
+        else if c < 32 || (c >= 127 && c <= 159) { out.push("\\u"); std.text.push_hex_u64(mut out, c.to_u64(), 4) }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out.push("\"")
+}
+
+// Round the exact binary fraction to the nearest hundredth. Ties go to even.
+priv fn share(x: f64) -> str {
+    if x < 0.004 { return "0.0" }
+    let bits = x.to_bits()
+    let scaled = ((bits & 4503599627370495) | 4503599627370496) * 100
+    let shift = 1075 - (bits >> 52)
+    let whole = scaled >> shift
+    let rest = scaled - (whole << shift)
+    let half = 1u64 << (shift - 1)
+    if rest > half || (rest == half && whole % 2 == 1) { whole += 1 }
+    if whole % 10 == 0 { "${whole / 100}.${whole / 10 % 10}" } else { "0.${whole / 10}${whole % 10}" }
+}
+
+priv fn list_numbers(mut out: str, numbers: Vec<u64>, json: bool) {
+    if json { out.push("[") }
+    for i in 0..numbers.len() {
+        if i > 0 { out.push(if json { "," } else { ", " }) }
+        if json { out.push("\n        ") }
+        std.text.push_u64(mut out, numbers[i])
+    }
+    if json { out.push(if numbers.is_empty() { "]" } else { "\n      ]" }) }
+}
+
+priv fn as_json(mut out: str, r: Result, path: str) {
+    out.push("\n    {\n      \"line\": ${r.line},\n      \"claim\": ")
+    json_string(mut out, r.claim)
+    out.push(",\n      \"cites\": ")
+    list_numbers(mut out, r.cites, true)
+    if !r.no_text.is_empty() { out.push(",\n      \"no_text\": "); list_numbers(mut out, r.no_text, true) }
+    if !r.together.is_empty() { out.push(",\n      \"together\": "); list_numbers(mut out, r.together, true) }
+    if !r.not_found_in.is_empty() { out.push(",\n      \"not_found_in\": "); list_numbers(mut out, r.not_found_in, true) }
+    out.push(",\n      \"verdict\": \"${r.verdict}\"")
+    if r.found is .Some(f) {
+        out.push(",\n      \"source\": ${f.source},\n      \"source_line\": ${r.source_line},\n      \"passage\": ")
+        json_string(mut out, r.text)
+        out.push(",\n      \"share\": ${share(f.share)},\n      \"missing\": [")
+        for i in 0..f.missing.len() {
+            if i > 0 { out.push(",") }
+            out.push("\n        ")
+            json_string(mut out, f.missing[i])
+        }
+        if !f.missing.is_empty() { out.push("\n      ") }
+        out.push("],\n      \"differs\": [")
+        for i in 0..f.differs.len() {
+            if i > 0 { out.push(",") }
+            out.push("\n        [\n          ")
+            json_string(mut out, f.differs[i].claim)
+            out.push(",\n          ")
+            json_string(mut out, f.differs[i].source)
+            out.push("\n        ]")
+        }
+        if !f.differs.is_empty() { out.push("\n      ") }
+        out.push("],\n      \"elsewhere\": [")
+        for i in 0..r.elsewhere.len() {
+            if i > 0 { out.push(",") }
+            out.push("\n        [\n          ")
+            json_string(mut out, r.elsewhere[i].what)
+            out.push(",\n          ${r.elsewhere[i].line}\n        ]")
+        }
+        if !r.elsewhere.is_empty() { out.push("\n      ") }
+        out.push("],\n      \"file\": ")
+        json_string(mut out, path)
+    }
+    out.push("\n    }")
+}
+
+priv fn render(report: Report, mut c: Checker, files: Vec<File>, path: str, json: bool, mut m: Match) -> (str, u8) needs { Libm } {
+    let counts = [0u64, 0u64, 0u64, 0u64, 0u64]
+    let body = ""
+    let name = plain(basename(path))
+    for i in 0..report.claims.len() {
+        let r = check(mut c, report.claims[i], mut m)
+        for k in 0..5u64 { if r.verdict == VERDICTS[k] { counts[k] += 1 } }
+        let file = ""
+        if r.found is .Some(f) { for x in files { if x.number == f.source { file = x.path.clone(); break } } }
+        if json { if i > 0 { body.push(",") }; as_json(mut body, r, file) }
+        else { as_text(mut body, r, name, file) }
+    }
+    let total = report.claims.len()
+    if json {
+        let out = "{\n  \"report\": "
+        json_string(mut out, path)
+        out.push(",\n  \"counts\": {")
+        for k in 0..5u64 {
+            if k > 0 { out.push(",") }
+            out.push("\n    \"${VERDICTS[k]}\": ${counts[k]}")
+        }
+        out.push("\n  },\n  \"sentences_without_citation\": ${report.bare},\n  \"lines_in_source_list\": ${report.listed},\n  \"claims\": [")
+        out.push(body)
+        out.push("\n  ]\n}\n")
+        body = move out
+    } else {
+        body.push("\n$total claims: ")
+        let first = true
+        for k in 0..5u64 {
+            if counts[k] == 0 { continue }
+            if !first { body.push(", ") }
+            body.push("${counts[k]} ${VERDICTS[k]}")
+            first = false
+        }
+        body.push(".\n")
+        if counts[3] > 0 {
+            body.push("For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.\n")
+        }
+        if report.bare > 0 { body.push("${report.bare} sentences cite nothing and were not checked.\n") }
+        if report.listed > 0 { body.push("${report.listed} lines at the end were taken for the list of sources and not checked.\n") }
+    }
+    (move body, if counts[0] == total { 0u8 } else { 1u8 })
+}

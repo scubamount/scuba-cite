@@ -1,0 +1,538 @@
+namespace cite
+
+// A small backtracking matcher with the rules of Python's re for text: what \w, \d, \s, \b, $ and (?i) mean, and which match comes first.
+// A text is a slice of code points, so a place here is the same number as in Python. The compiler of Blood reads the patterns, so a
+// program starts with them ready, and a pattern that this file does not know stops the build.
+
+@derive(Copy, Eq)
+priv enum Op { Char, Class, Many, Few, Split, Jump, Save, Begin, LineBegin, End, LineEnd, Last, Bound, Look, Same, Done }
+
+// Jumps are relative. Many and Few: class, least, most. Look: 1 when it must not match, length of its code, width behind (-1: ahead).
+@derive(Copy)
+priv struct Step { op: Op, a: i32 = 0, b: i32 = 0, c: i32 = 0 }
+
+@derive(Copy, Eq)
+priv enum Kind { Word, NoWord, Digit, NoDigit, Space, NoSpace }
+
+priv struct Class {
+    low: u64 = 0            // the first 128 characters, a bit for each
+    high: u64 = 0
+    not: bool = false
+    ranges: Vec<u32> = []   // first and last, in pairs
+    kinds: Vec<Kind> = []
+}
+
+pub struct Regex {
+    priv steps: Vec<Step> = []
+    priv classes: Vec<Class> = []
+    priv groups: u64 = 1
+    // The characters that a match can begin with.
+    priv low: u64 = 0
+    priv high: u64 = 0
+    priv wide: bool = false
+    priv anywhere: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Way { Try, Restore, Less, More }
+
+@derive(Copy)
+priv struct Frame { way: Way, step: u32, at: u32, end: u32 }
+
+// The places of the last match and of its groups, and the room that a search needs.
+pub struct Match {
+    priv at: Vec<u32> = []
+    priv back: Vec<Frame> = []
+}
+
+priv const NOWHERE: u32 = 4294967295
+
+pub fn Match.start(m: Match, group: u64) -> u64 { m.at[2 * group].to_u64() }
+pub fn Match.end(m: Match, group: u64) -> u64 { m.at[2 * group + 1].to_u64() }
+pub fn Match.has(m: Match, group: u64) -> bool { m.at[2 * group + 1] != NOWHERE }
+
+// Reading a pattern.
+
+priv struct Reader {
+    text: Vec<u32>
+    at: u64 = 0
+    fold: bool = false      // (?i)
+    lines: bool = false     // (?m)
+    dots: bool = false      // (?s)
+    loose: bool = false     // (?x)
+    re: Regex
+}
+
+priv struct Piece { steps: Vec<Step>, width: i32 }      // width -1: not always the same
+
+pub fn regex(pattern: str) -> Regex {
+    let r = Reader { text: runes(pattern), re: Regex {} }
+    let all = either(mut r)
+    assert r.at == r.text.len()
+    let steps: Vec<Step> = [Step { op: .Save }]
+    steps.append_move(move all.steps)
+    steps.push(Step { op: .Save, a: 1 })
+    steps.push(Step { op: .Done })
+    let Reader { re, .. } = move r
+    re.steps = move steps
+    first(mut re)
+    re
+}
+
+priv fn Reader.sees(r: Reader, c: u32) -> bool { r.at < r.text.len() && r.text[r.at] == c }
+
+priv fn Reader.takes(mut r: Reader, word: str) -> bool {
+    let at = r.at
+    for c in word.chars() {
+        if at == r.text.len() || r.text[at] != c { return false }
+        at += 1
+    }
+    r.at = at
+    true
+}
+
+priv fn either(mut r: Reader) -> Piece {
+    let one = row(mut r)
+    if !r.takes("|") { return one }
+    let two = either(mut r)
+    let steps: Vec<Step> = [Step { op: .Split, a: 1, b: one.steps.len().to_i32() + 2 }]
+    let width = if one.width == two.width { one.width } else { -1 }
+    steps.append_move(move one.steps)
+    steps.push(Step { op: .Jump, a: two.steps.len().to_i32() + 1 })
+    steps.append_move(move two.steps)
+    Piece { steps: move steps, width }
+}
+
+priv fn row(mut r: Reader) -> Piece {
+    let all = Piece { steps: [], width: 0 }
+    while r.at < r.text.len() && !r.sees('|') && !r.sees(')') {
+        if r.loose && (r.text[r.at] is ' ' | '\n') { r.at += 1; continue }
+        if r.loose && r.sees('#') {
+            while r.at < r.text.len() && !r.sees('\n') { r.at += 1 }
+            continue
+        }
+        let one = atom(mut r)
+        one = repeated(mut r, move one)
+        all.width = if all.width < 0 || one.width < 0 { -1 } else { all.width + one.width }
+        all.steps.append_move(move one.steps)
+    }
+    all
+}
+
+priv fn number(mut r: Reader) -> i32 {
+    let n: i32 = -1
+    while r.at < r.text.len() && r.text[r.at] >= '0' && r.text[r.at] <= '9' {
+        n = std.num.max(n, 0) * 10 + (r.text[r.at] - '0').to_i32()
+        r.at += 1
+    }
+    n
+}
+
+priv fn repeated(mut r: Reader, move one: Piece) -> Piece {
+    let least: i32 = 1
+    let most: i32 = 1
+    if r.takes("*") { least = 0; most = -1 }
+    else if r.takes("+") { most = -1 }
+    else if r.takes("?") { least = 0 }
+    else if r.takes("{") {
+        least = std.num.max(number(mut r), 0)
+        most = if r.takes(",") { number(mut r) } else { least }
+        assert r.takes("}")
+    } else { return one }
+    let lazy = r.takes("?")
+    let width = if least == most && one.width >= 0 { one.width * least } else { -1 }
+    if one.steps.len() == 1 && (one.steps[0].op is .Char | .Class) {
+        let class = if one.steps[0].op == .Class { one.steps[0].a } else {
+            let c = Class {}
+            c.add(one.steps[0].a.to_u32(), one.steps[0].a.to_u32())
+            r.keep(move c)
+        }
+        return Piece { steps: [Step { op: if lazy { .Few } else { .Many }, a: class, b: least, c: most }], width }
+    }
+    let size = one.steps.len().to_i32()
+    let steps: Vec<Step> = []
+    for _ in 0..least { for s in one.steps { steps.push(s) } }
+    if most < 0 {
+        assert one.width != 0
+        steps.push(split(size + 2, lazy))
+        for s in one.steps { steps.push(s) }
+        steps.push(Step { op: .Jump, a: -size - 1 })
+    } else {
+        for n in 0..(most - least) {
+            steps.push(split((most - least - n) * (size + 1), lazy))
+            for s in one.steps { steps.push(s) }
+        }
+    }
+    Piece { steps: move steps, width }
+}
+
+// Go on with the next step or leave to the one at 'out'.
+priv fn split(out: i32, lazy: bool) -> Step {
+    if lazy { Step { op: .Split, a: out, b: 1 } } else { Step { op: .Split, a: 1, b: out } }
+}
+
+priv fn single(s: Step, width: i32) -> Piece { Piece { steps: [s], width } }
+
+priv fn atom(mut r: Reader) -> Piece {
+    let c = r.text[r.at]
+    r.at += 1
+    if c == '(' { return bracket(mut r) }
+    if c == '^' { return single(Step { op: if r.lines { .LineBegin } else { .Begin } }, 0) }
+    if c == '$' { return single(Step { op: if r.lines { .LineEnd } else { .Last } }, 0) }
+    if c == '.' {
+        let any = Class { not: true }
+        if !r.dots { any.add('\n', '\n') }
+        return single(Step { op: .Class, a: r.keep(move any) }, 1)
+    }
+    if c == '[' { return single(Step { op: .Class, a: listed(mut r) }, 1) }
+    if c == '\\' {
+        let e = r.text[r.at]
+        r.at += 1
+        if e == 'A' { return single(Step { op: .Begin }, 0) }
+        if e == 'Z' { return single(Step { op: .End }, 0) }
+        if e == 'b' { return single(Step { op: .Bound }, 0) }
+        if e >= '1' && e <= '9' { return single(Step { op: .Same, a: (e - '0').to_i32() }, -1) }
+        if kind(e) is .Some(k) {
+            let class = Class {}
+            class.kinds.push(k)
+            return single(Step { op: .Class, a: r.keep(move class) }, 1)
+        }
+        return letter(mut r, escaped(mut r, e))
+    }
+    assert !(c is '*' | '+' | '?')
+    letter(mut r, c)
+}
+
+priv fn letter(mut r: Reader, c: u32) -> Piece {
+    if !r.fold || twins(c).len() == 1 { return single(Step { op: .Char, a: c.to_i32() }, 1) }
+    let class = Class {}
+    for x in twins(c) { class.add(x, x) }
+    single(Step { op: .Class, a: r.keep(move class) }, 1)
+}
+
+// The characters that (?i) takes for this one.
+priv fn twins(c: u32) -> Vec<u32> {
+    if c >= 128 { return [c] }
+    let b = c.to_u8()
+    if !std.text.is_ascii_alpha(b) { return [c] }
+    let out: Vec<u32> = [std.text.ascii_lower(b).to_u32(), std.text.ascii_upper(b).to_u32()]
+    if out[0] == 'i' { out.push(0x130); out.push(0x131) }
+    if out[0] == 'k' { out.push(0x212a) }
+    if out[0] == 's' { out.push(0x17f) }
+    out
+}
+
+priv fn kind(e: u32) -> Option<Kind> {
+    if e == 'w' { return .Some(.Word) }
+    if e == 'W' { return .Some(.NoWord) }
+    if e == 'd' { return .Some(.Digit) }
+    if e == 'D' { return .Some(.NoDigit) }
+    if e == 's' { return .Some(.Space) }
+    if e == 'S' { return .Some(.NoSpace) }
+    .None
+}
+
+priv fn escaped(mut r: Reader, e: u32) -> u32 {
+    if e == 'n' { return '\n' }
+    if e == 't' { return '\t' }
+    if e == 'x' {
+        let n: u32 = 0
+        for _ in 0..2 {
+            let d = r.text[r.at]
+            n = n * 16 + (if d <= '9' { d - '0' } else { d - 'a' + 10 })
+            r.at += 1
+        }
+        return n
+    }
+    assert e >= 128 || !std.text.is_ascii_alnum(e.to_u8())
+    e
+}
+
+priv fn bracket(mut r: Reader) -> Piece {
+    let fold = r.fold
+    let group: i32 = -1
+    let look = Step { op: .Look, c: -1 }
+    let looks = true
+    if r.takes("?=") { }
+    else if r.takes("?!") { look.a = 1 }
+    else if r.takes("?<=") { look.c = 0 }
+    else if r.takes("?<!") { look.a = 1; look.c = 0 }
+    else {
+        looks = false
+        if r.takes("?-i:") { r.fold = false }
+        else if r.takes("?i:") { r.fold = true }
+        else if r.takes("?:") { }
+        else if r.sees('?') && !r.takes("?P<") {
+            // Flags for the whole pattern stand at its beginning.
+            r.at += 1
+            while !r.takes(")") {
+                if r.takes("i") { r.fold = true }
+                else if r.takes("m") { r.lines = true }
+                else if r.takes("s") { r.dots = true }
+                else { assert r.takes("x"); r.loose = true }
+            }
+            return Piece { steps: [], width: 0 }
+        } else {
+            if r.text[r.at - 1] == '<' { while !r.takes(">") { r.at += 1 } }
+            group = r.re.groups.to_i32()
+            r.re.groups += 1
+        }
+    }
+    let inner = either(mut r)
+    assert r.takes(")")
+    r.fold = fold
+    if looks {
+        if look.c == 0 { assert inner.width >= 0; look.c = inner.width }
+        look.b = inner.steps.len().to_i32() + 1
+        let steps: Vec<Step> = [look]
+        steps.append_move(move inner.steps)
+        steps.push(Step { op: .Done })
+        return Piece { steps: move steps, width: 0 }
+    }
+    if group < 0 { return inner }
+    let steps: Vec<Step> = [Step { op: .Save, a: 2 * group }]
+    steps.append_move(move inner.steps)
+    steps.push(Step { op: .Save, a: 2 * group + 1 })
+    Piece { steps: move steps, width: inner.width }
+}
+
+// The characters in square brackets.
+priv fn listed(mut r: Reader) -> i32 {
+    let class = Class { not: r.takes("^") }
+    let begin = r.at
+    while r.at == begin || !r.sees(']') {
+        let c = r.text[r.at]
+        r.at += 1
+        if c == '\\' {
+            let e = r.text[r.at]
+            r.at += 1
+            if kind(e) is .Some(k) { class.kinds.push(k); continue }
+            c = escaped(mut r, e)
+        }
+        let last = c
+        if r.sees('-') && r.text[r.at + 1] != ']' {
+            r.at += 1
+            last = r.text[r.at]
+            r.at += 1
+            if last == '\\' {
+                let e = r.text[r.at]
+                r.at += 1
+                last = escaped(mut r, e)
+            }
+        }
+        if r.fold && c == last { for x in twins(c) { class.add(x, x) } }
+        else {
+            assert !r.fold
+            class.add(c, last)
+        }
+    }
+    r.at += 1
+    r.keep(move class)
+}
+
+priv fn Class.add(mut c: Class, first: u32, last: u32) {
+    c.ranges.push(first)
+    c.ranges.push(last)
+}
+
+// Look a character up without the bits.
+priv fn Class.slow(class: Class, c: u32) -> bool {
+    let found = false
+    for i in 0..class.ranges.len() / 2 { if c >= class.ranges[2 * i] && c <= class.ranges[2 * i + 1] { found = true } }
+    for k in class.kinds {
+        let one = match k {
+            .Word => is_word(c),
+            .NoWord => !is_word(c),
+            .Digit => is_digit(c),
+            .NoDigit => !is_digit(c),
+            .Space => is_space(c),
+            .NoSpace => !is_space(c),
+        }
+        if one { found = true }
+    }
+    found != class.not
+}
+
+@inline
+priv fn Class.has(class: Class, c: u32) -> bool {
+    if c < 64 { return class.low >> c.to_u64() & 1 == 1 }
+    if c < 128 { return class.high >> (c - 64).to_u64() & 1 == 1 }
+    class.slow(c)
+}
+
+priv fn Reader.keep(mut r: Reader, move class: Class) -> i32 {
+    for c in 0..64u32 {
+        if class.slow(c) { class.low = class.low | 1u64 << c.to_u64() }
+        if class.slow(c + 64) { class.high = class.high | 1u64 << c.to_u64() }
+    }
+    r.re.classes.push(move class)
+    r.re.classes.len().to_i32() - 1
+}
+
+// Find the characters that a match can begin with.
+priv fn first(mut re: Regex) {
+    let todo: Vec<u64> = [0]
+    let seen = Vec.filled<bool>(re.steps.len(), false)
+    while !todo.is_empty() {
+        let i = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        let s = re.steps[i]
+        let next = i + 1
+        match s.op {
+            .Char => {
+                if s.a >= 128 { re.wide = true }
+                else if s.a >= 64 { re.high = re.high | 1u64 << (s.a - 64).to_u64() }
+                else { re.low = re.low | 1u64 << s.a.to_u64() }
+            },
+            .Class | .Many | .Few => {
+                re.low = re.low | re.classes[s.a.to_u64()].low
+                re.high = re.high | re.classes[s.a.to_u64()].high
+                re.wide = true
+                if s.op != .Class && s.b == 0 { todo.push(next) }
+            },
+            .Split => {
+                todo.push((i.to_i32() + s.a).to_u64())
+                todo.push((i.to_i32() + s.b).to_u64())
+            },
+            .Jump => todo.push((i.to_i32() + s.a).to_u64()),
+            .Look => todo.push(next + s.b.to_u64()),
+            .Done | .Same => { re.anywhere = true },
+            _ => todo.push(next),
+        }
+    }
+}
+
+// Matching.
+
+// The first match that begins at 'from' or later.
+pub fn Regex.search(re: Regex, text: [u32], from: u64, mut m: Match) -> bool {
+    let at = from
+    loop {
+        if !re.anywhere {
+            while at < text.len() {
+                let c = text[at]
+                let good = if c < 64 { re.low >> c.to_u64() & 1 == 1 } else if c < 128 { re.high >> (c - 64).to_u64() & 1 == 1 } else { re.wide }
+                if good { break }
+                at += 1
+            }
+            if at == text.len() { return false }
+        }
+        if re.begins(text, at, false, mut m) { return true }
+        if at >= text.len() { return false }
+        at += 1
+    }
+}
+
+// A match that begins right here, as with match() in Python.
+pub fn Regex.here(re: Regex, text: [u32], at: u64, mut m: Match) -> bool { re.begins(text, at, false, mut m) }
+
+// A match of the whole text, as with fullmatch().
+pub fn Regex.whole(re: Regex, text: [u32], mut m: Match) -> bool { re.begins(text, 0, true, mut m) }
+
+priv fn Regex.begins(re: Regex, text: [u32], at: u64, whole: bool, mut m: Match) -> bool {
+    m.at.clear()
+    for _ in 0..2 * re.groups { m.at.push(NOWHERE) }
+    m.back.clear()
+    re.run(0, text, at, whole, mut m)
+}
+
+priv fn bound(text: [u32], at: u64) -> bool {
+    (at > 0 && is_word(text[at - 1])) != (at < text.len() && is_word(text[at]))
+}
+
+priv fn Regex.run(re: Regex, start: u64, text: [u32], begin: u64, whole: bool, mut m: Match) -> bool {
+    let floor = m.back.len()
+    let i = start
+    let at = begin
+    let size = text.len()
+    let good = true
+    while true {
+        if !good {
+            if m.back.len() == floor { return false }
+            let last = m.back.len() - 1
+            let f = m.back[last]
+            good = true
+            match f.way {
+                .Try => { m.back.truncate(last); i = f.step.to_u64(); at = f.at.to_u64() },
+                .Restore => { m.back.truncate(last); m.at[f.step.to_u64()] = f.at; good = false; continue },
+                .Less => {
+                    // One character less.
+                    at = f.at.to_u64() - 1
+                    if at.to_u32() == f.end { m.back.truncate(last) } else { m.back[last].at = at.to_u32() }
+                    i = f.step.to_u64()
+                },
+                .More => {
+                    // One character more.
+                    let s = re.steps[f.step.to_u64()]
+                    at = f.at.to_u64()
+                    if at == size || at.to_u32() == f.end || !re.classes[s.a.to_u64()].has(text[at]) { m.back.truncate(last); good = false; continue }
+                    at += 1
+                    m.back[last].at = at.to_u32()
+                    i = f.step.to_u64() + 1
+                },
+            }
+        }
+        let s = re.steps[i]
+        match s.op {
+            .Char => { if at < size && text[at] == s.a.to_u32() { at += 1; i += 1 } else { good = false } },
+            .Class => { if at < size && re.classes[s.a.to_u64()].has(text[at]) { at += 1; i += 1 } else { good = false } },
+            .Many => {
+                let class = re.classes[s.a.to_u64()]
+                let end = if s.c < 0 { size } else { std.num.min(size, at + s.c.to_u64()) }
+                let least = at + s.b.to_u64()
+                while at < end && class.has(text[at]) { at += 1 }
+                if at < least { good = false; continue }
+                i += 1
+                if at > least { m.back.push(Frame { way: .Less, step: i.to_u32(), at: at.to_u32(), end: least.to_u32() }) }
+            },
+            .Few => {
+                let end = at + s.b.to_u64()
+                let most = if s.c < 0 { NOWHERE } else { (at + s.c.to_u64()).to_u32() }
+                while at < end && at < size && re.classes[s.a.to_u64()].has(text[at]) { at += 1 }
+                if at < end { good = false; continue }
+                m.back.push(Frame { way: .More, step: i.to_u32(), at: at.to_u32(), end: most })
+                i += 1
+            },
+            .Split => {
+                m.back.push(Frame { way: .Try, step: (i.to_i64() + s.b.to_i64()).to_u32(), at: at.to_u32(), end: 0 })
+                i = (i.to_i64() + s.a.to_i64()).to_u64()
+            },
+            .Jump => { i = (i.to_i64() + s.a.to_i64()).to_u64() },
+            .Save => {
+                let slot = s.a.to_u64()
+                if slot > 1 { m.back.push(Frame { way: .Restore, step: slot.to_u32(), at: m.at[slot], end: 0 }) }
+                m.at[slot] = at.to_u32()
+                i += 1
+            },
+            .Begin => { if at == 0 { i += 1 } else { good = false } },
+            .LineBegin => { if at == 0 || text[at - 1] == '\n' { i += 1 } else { good = false } },
+            .End => { if at == size { i += 1 } else { good = false } },
+            .LineEnd => { if at == size || text[at] == '\n' { i += 1 } else { good = false } },
+            .Last => { if at == size || (at + 1 == size && text[at] == '\n') { i += 1 } else { good = false } },
+            .Bound => { if bound(text, at) { i += 1 } else { good = false } },
+            .Look => {
+                let base = m.back.len()
+                let found = if s.c < 0 { re.run(i + 1, text, at, false, mut m) }
+                    else { at >= s.c.to_u64() && re.run(i + 1, text, at - s.c.to_u64(), false, mut m) }
+                m.back.truncate(base)
+                if found == (s.a == 0) { i += 1 + s.b.to_u64() } else { good = false }
+            },
+            .Same => {
+                let from = m.at[2 * s.a.to_u64()]
+                let end = m.at[2 * s.a.to_u64() + 1]
+                if end == NOWHERE { good = false; continue }
+                let k = from.to_u64()
+                while k < end.to_u64() && at < size && text[at] == text[k] { at += 1; k += 1 }
+                if k == end.to_u64() { i += 1 } else { good = false }
+            },
+            .Done => {
+                // An inner Done ends a look and says nothing about the end of the text.
+                if whole && at != size { good = false; continue }
+                return true
+            },
+        }
+    }
+    false
+}

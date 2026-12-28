@@ -1,5 +1,4 @@
-<a href="https://scubalabs.pages.dev/"><img src="docs/header.png" width="1280" alt="Scuba Cite: Does the source agree?"></a>
-
+<a href="https://scubalabs.pages.dev/"><img src="docs/header.png" width="1280" alt="Scuba Cite: Does the source agree? Two orange glass quotation marks."></a>
 # Scuba Cite
 
 The [reef report](example/report.md) says the divers counted **181** fish species. [The survey](example/sources/1-reef-survey.txt#L7) says **118**. [Run Scuba Cite](#try-it) to see the two numbers beside the cited passage.
@@ -11,8 +10,13 @@ Scuba Cite flags possible errors in numbers, names and citations. Give it a Mark
 | `supported` | A passage of a cited source has the words, numbers and names of the claim |
 | `other number` | The passage gives another number |
 | `other source` | Another source in the folder says it, the cited one does not |
-| `not found` | No passage of the cited source holds the claim in similar words |
+| `check number` | A number or its unit did not match. Check it before changing it. |
+| `check change` | The passage differs on a name, quote or other detail shown below the claim. |
+| `review words` | The wording differs. Read the passage to see whether the meaning is the same. |
+| `no passage` | Cite could not find a passage to compare. Read the source yourself. |
 | `no text` | The folder has no file for a cited source |
+
+The summary and `--json` count `check number`, `check change`, `review words` and `no passage` as `not found`. Each still gives exit code 1. `other number` shows a specific replacement. `check number` does not establish what the right number should be.
 
 It uses rules and no AI model, works without a network, and gives the same answer every time. It needs Python 3.9 or newer and nothing else.
 
@@ -24,7 +28,7 @@ cd scuba-cite
 python3 -m scuba_cite example/report.md example/sources
 ```
 
-The [example report](example/report.md) has one right claim and three wrong ones:
+The [example report](example/report.md) has one right claim and three wrong ones. Exit code 1 is expected:
 
 ```text
 supported     Live coral fell from 41 percent in 2021 to 34 percent in 2025. [1]  (report.md:3)
@@ -35,11 +39,12 @@ other number  The divers counted 181 species of fish. [1]  (report.md:3)
 other source  The 12 new buoys cost 86,000 euros. [1]  (report.md:4)
               source 2 says it
               example/sources/2-harbour-news.txt:3: Boats can tie up to 12 new buoys instead. The buoys cost 86,000 euros.
-not found     The divers also found an anchor from a warship. [1]  (report.md:4)
+review words  The divers also found an anchor from a warship. [1]  (report.md:4)
               not in the passage: found, anchor, warship
               example/sources/1-reef-survey.txt:3: Six divers surveyed Tern Bank between 2 and 9 June 2025.
 
 4 claims: 1 supported, 1 other number, 1 other source, 1 not found.
+For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.
 ```
 
 ## Use it on your report
@@ -48,8 +53,10 @@ Install the command with [uv](https://docs.astral.sh/uv/) or pipx:
 
 ```sh
 uv tool install git+https://github.com/scubamount/scuba-cite
-scuba-cite report.md sources
+"$(uv tool dir --bin)/scuba-cite" report.md sources
 ```
+
+If the tool directory is on `PATH`, use `scuba-cite report.md sources`. On a POSIX system with [Blood](blood/README.md) on `PATH`, a source install builds the faster checker. The command uses it automatically. If it is missing or cannot start, the command uses Python. Set `SCUBA_CITE_PYTHON=1` to choose Python.
 
 **The report** is ordinary Markdown. `[1]`, `[1, 2]`, `[1-3]`, `[^1]` and `[1](link)` are citations. A claim is a sentence, list item or table row that has one. With two citations in a sentence, each covers the words before it. With `[1, 2]` it is enough that one source holds the claim, or both together, and the output names a source that does not. The list of sources is skipped, under a heading like "Sources" or "References" or at the end. Sentences without a citation are counted and not checked.
 
@@ -57,7 +64,7 @@ scuba-cite report.md sources
 
 **For a program**, `--json` prints each checked claim with its line, answer, passage and what differs. The exit code is 0 when all checked claims are `supported`, 1 when one is not, and 2 when nothing could be checked. An agent finds the short form of this page in [llms.txt](llms.txt).
 
-**When a right claim is called wrong**, cite after each fact, or stay closer to the words of the source. A claim that joins facts from two places of a source fails: "Of the 212 people on board, 61 died [3]". This one passes: "Of the 212 people on board [3], 61 died [3]".
+**Before you change a claim**, read the cited text. Cite flagged 23 of 24 fair rewrites in the test below. If the meaning and scope match, keep the rewrite. If the facts come from different passages, cite each one separately: "Of the 212 people on board [3], 61 died [3]".
 
 ## How it works
 
@@ -77,7 +84,7 @@ A number goes with the unit, the word and the year beside it, and in a table wit
 
 | Wrong claims | Copies | Found |
 |---|---:|---:|
-| A digit changed | 136 | 135 |
+| A digit or number word changed | 136 | 135 |
 | A number from elsewhere in the source | 123 | 118 |
 | Two numbers of the claim exchanged | 46 | 35 |
 | Another unit, "miles" for "kilometres" | 40 | 40 |
@@ -96,6 +103,8 @@ A number goes with the unit, the word and the year beside it, and in a table wit
 | Close to the words of the source | 72 | 7 |
 | In other words | 24 | 23 |
 
+The test changed 128 digits and 8 number words, such as “nine” to “four”. Of those 136 changes, 102 showed `other number` and 33 showed `check number`. One passed. Of the 24 fair rewrites, 3 showed `check number`, 18 showed `review words`, 2 showed `no passage` and 1 passed. Read the wording flags too: 2 of the 36 wrong claims written in the words of their source got `review words`.
+
 **`supported` is no proof.** About half of the claims that are wrong in the words of their source pass. "Islanders travel for free" is `supported` by a source that says it of children. Read the passage before you rely on a claim.
 
 [`bench/RESULT.md`](bench/RESULT.md) lists every miss. Measure it again with `python3 bench/run.py`. Real pages are longer and less tidy than these texts, so expect more errors there.
@@ -110,8 +119,16 @@ A number goes with the unit, the word and the year beside it, and in a table wit
 - Save web pages and PDF files as text first.
 - `supported` means Cite found a matching passage. Read it to check the meaning and scope. The source can still be wrong.
 
+## What changed in 0.1.1
+
+- Cite checks both sides of `...` in a quote. Each part must appear in order in the source.
+- Where the text report said `not found`, it now says `check number`, `check change`, `review words` or `no passage`. The JSON verdict stays `not found`.
+- The installer builds a faster command when Blood is available. Otherwise you get the Python command.
+
 ## Licence
 
 [Apache-2.0](LICENSE). It has no dependencies. All texts in this repository were written for it, and the people and places in them are made up.
 
 Part of [Scuba Labs](https://scubalabs.pages.dev/).
+
+The code is open under the Apache License 2.0. The Scuba Labs name, signs, pictures, films and design are not part of that license.

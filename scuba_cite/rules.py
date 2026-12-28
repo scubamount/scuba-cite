@@ -368,8 +368,19 @@ def misquoted(quotes: list[str], whole: list[Sentence]) -> list[str]:
     def bare(toks: list[Token]) -> str:
         return " " + " ".join(t.raw.lower() for t in toks) + " "
     source = bare([t for s in whole for t in s.tokens]) if quotes else ""
-    return [q for q in quotes if not all(bare(tokens(piece)) in source for piece in re.split(r"…|\.\.\.|\[[^\]]*\]", q[1:-1])
-                                         if piece.strip())]
+    wrong = []
+    for quote in quotes:
+        start = 0
+        for piece in re.split(r"…|\.\.\.|\[[^\]]*\]", quote[1:-1]):
+            if not piece.strip():
+                continue
+            words = bare(tokens(piece))
+            at = source.find(words, start)
+            if at < 0:
+                wrong.append(quote)
+                break
+            start = at + len(words) - 1  # the space after this piece can start the next
+    return wrong
 
 
 def small_words(said: Said, near: list[Sentence]) -> list[str]:

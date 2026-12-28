@@ -103,6 +103,8 @@ def sentences(block: Block) -> list[tuple[int, str]]:
     out, begin = [], 0
     for m in END.finditer(block.text):
         before = block.text[max(0, m.start() - 12):m.start()]
+        if before.endswith("..") and m.group() == ".":  # an omission, as in "two ships ... 1874"
+            continue
         if block.text[m.start()] != "." or not SHORT.search(before) and not (COUNTED.search(before) and DIGIT.match(block.text, m.end())):
             out.append((block.start + begin, block.text[begin:m.end()]))
             begin = m.end()

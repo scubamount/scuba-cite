@@ -1,5 +1,6 @@
 __pycache__/
 *.egg-info/
 /build/
+/scuba_cite/_blood
 /dist/
 .DS_Store

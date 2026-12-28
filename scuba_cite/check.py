@@ -65,7 +65,7 @@ class Checker:
         """Rare words count more, and a word that no source has counts most. fsum does not depend on the order of a set."""
         return math.fsum(math.log((self.count + 1) / (self.seen[k] + 0.5)) for k in keys)
 
-    def check(self, claim: Claim) -> dict:
+    def check(self, claim: Claim, *, review: bool = False) -> dict:
         toks = tokens(claim.text, claim.opens)
         said = Said(claim.text, toks, self.names(toks))
         out = {"line": claim.line, "claim": claim.text, "cites": claim.cites}
@@ -90,6 +90,15 @@ class Checker:
         if idle and (carry or verdict == "no text"):
             out["not_found_in"] = idle
         out["verdict"] = verdict
+        if review and verdict == "not found":
+            if not best.passage:
+                out["review"] = "no passage"
+            elif "number" in best.wrong:
+                out["review"] = "check number"
+            elif best.differs:
+                out["review"] = "check change"
+            else:
+                out["review"] = "review words"
         if best.passage and (carry or verdict != "no text"):
             out.update(source=best.source, source_line=best.passage[0].line, passage=" ".join(s.text for s in best.passage),
                        share=round(best.share, 2), missing=best.missing, differs=[list(d) for d in best.differs],

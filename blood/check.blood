@@ -1,0 +1,626 @@
+namespace cite
+
+// Compare each claim with the text of the source that it cites. The same steps as scuba_cite/check.py.
+
+extern service Libm { fn log(x: f64) -> f64 = "log"; }
+
+priv const SIZE: u64 = 3        // a passage has at most three sentences in a row
+priv const ENOUGH: f64 = 0.6    // this much of a claim has to stand in the passage; rare words count more
+priv const SLACK: f64 = 0.5     // a passage may hold this much less of the plain words than the best one of its source
+
+priv struct Source { number: u64, whole: Vec<u32> }
+
+priv struct Checker {
+    book: Book
+    sources: Vec<Source> = []
+    small: Vec<bool> = []       // for each word: it stands somewhere without a capital letter
+    big: Vec<bool> = []         // for each word: it stands with one inside a sentence
+    where_: Vec<Vec<u32>> = []  // for each word: the sentences that have it
+    figures: Vec<u32> = []      // the numbers of all sources
+}
+
+// How well a passage carries a claim.
+priv struct Found {
+    passage: Vec<u32> = []
+    source: u64 = 0
+    share: f64 = 0.0                    // how much of the claim stands there
+    rest: f64 = 0.0                     // the same without its wrong numbers
+    wrong_number: bool = false
+    wrong_word: bool = false
+    missing: Vec<str> = []              // what the passage lacks
+    lost: Vec<Span> = []                // the places in the claim of the numbers and names that it lacks
+    differs: Vec<Pair> = []
+}
+
+pub fn Found.ok(f: Found) -> bool { f.share >= ENOUGH && !f.wrong_number && !f.wrong_word }
+
+priv struct Elsewhere { what: str, line: u64 }
+
+priv struct Result {
+    line: u64
+    claim: str
+    cites: Vec<u64>
+    verdict: str = ""
+    no_text: Vec<u64> = []
+    together: Vec<u64> = []
+    not_found_in: Vec<u64> = []
+    found: Option<Found> = .None
+    source_line: u64 = 0
+    text: str = ""
+    elsewhere: Vec<Elsewhere> = []
+}
+
+// The sentences of a source, each with the headings that it stands under.
+priv fn read(mut b: Book, move text: Vec<u32>, mut m: Match) -> Vec<u32> {
+    clean(mut text, mut m)
+    let p = page(move text, mut m)
+    let out: Vec<u32> = []
+    let title = NONE
+    let heading = NONE
+    let lead = NONE             // the sentence before a list or a table
+    let head = NONE             // the first row
+    let part: u32 = 0
+    let before: Option<Form> = .None
+    let line: u64 = 1
+    let seen: u64 = 0
+    for block in p.blocks {
+        let changed = if before is .Some(f) { f != block.form } else { true }
+        if changed {
+            lead = if !out.is_empty() && (block.form is .Item | .Row) && before is .Some(.Text) { out[out.len() - 1] } else { NONE }
+            head = NONE
+        }
+        before = .Some(block.form)
+        for s in sentences(p, block, mut m) {
+            let place = s.from
+            while place < s.to && is_space(p.shown[place]) { place += 1 }
+            while seen < place { if p.text[seen] == '\n' { line += 1 }; seen += 1 }
+            if block.form == .Head { part += 1; heading = NONE }
+            let above: Vec<u32> = []
+            for x in [title, heading, lead, head] { if x != NONE { put(mut above, x) } }
+            let ts = tokens(flat(p.text[s.from..s.to], mut m), true, mut b.words, mut m)         // here a table row still has its lines
+            if block.form == .Row { in_full(mut b, mut ts, above, mut m) }
+            let new = sentence(b.words, move ts, block.form)
+            new.line = line
+            new.part = part
+            new.text = string(flat(p.shown[s.from..s.to], mut m))
+            new.above = move above
+            let id = b.all.len().to_u32()
+            if block.form == .Row && head == NONE { head = id }
+            if block.form == .Head { heading = id }
+            if title == NONE { title = id }         // a text without a title has its first sentence for one
+            b.all.push(move new)
+            out.push(id)
+        }
+    }
+    out
+}
+
+// Under 'million euros', 78.9 also means 78,900,000.
+priv fn in_full(mut b: Book, mut row: Vec<Token>, above: Vec<u32>, mut m: Match) {
+    let scale = NONE
+    for t in row { if is_scale(b.words, t) { scale = t.raw; break } }
+    for id in above {
+        if scale != NONE { break }
+        for t in b.all[id.to_u64()].tokens { if is_scale(b.words, t) { scale = t.raw; break } }
+    }
+    if scale == NONE { return }
+    let out: Vec<Token> = []
+    for t in row {
+        out.push(t)
+        let word = b.words.at(t.key)
+        if !word.plain || word.text.starts_with("-") || b.words.at(t.raw).year { continue }
+        let text = runes("${b.words.text(t.key)} ${b.words.text(scale)}")
+        out.push(tokens(text, true, mut b.words, mut m)[0])
+    }
+    row = move out
+}
+
+priv fn is_scale(w: Words, t: Token) -> bool { w.text(t.low) is "dozen" | "hundred" | "thousand" | "million" | "billion" | "trillion" }
+
+priv fn checker(move book: Book, move sources: Vec<Source>) -> Checker {
+    let c = Checker { book: move book, sources: move sources }
+    let n = c.book.words.all.len()
+    c.small = Vec.filled(n, false)
+    c.big = Vec.filled(n, false)
+    for _ in 0..n { c.where_.push([]) }
+    for i in 0..c.book.all.len() {
+        for t in c.book.all[i].tokens {
+            if t.sort != .Word { continue }
+            if !t.capital && c.book.words.at(t.raw).size > 2 { c.small[t.key.to_u64()] = true }
+            if t.capital && !t.first { c.big[t.key.to_u64()] = true }
+        }
+        for key in c.book.all[i].keys { c.where_[key.to_u64()].push(i.to_u32()) }
+        for k in c.book.all[i].numbers { put(mut c.figures, c.book.all[i].tokens[k].key) }
+    }
+    for i in 0..c.book.all.len() {
+        let names = names_in(mut c.book.words, c.small, c.big, c.book.all[i].tokens)
+        c.book.all[i].names = move names
+    }
+    c
+}
+
+// The names in a sentence: runs of words with a capital letter.
+priv fn names_in(mut w: Words, small: Vec<bool>, big: Vec<bool>, ts: [Token]) -> Vec<Name> {
+    let out: Vec<Name> = []
+    for i in 0..ts.len() {
+        let t = ts[i]
+        if t.sort != .Word || !t.capital { continue }
+        if t.first && w.at(t.raw).opener {                  // it opens the sentence: is it a name at all?
+            let pair = if i + 1 < ts.len() { ts[i + 1].sort == .Word && ts[i + 1].capital && ts[i + 1].gap.space } else { t.gap.space }
+            let key = t.key.to_u64()
+            if (key < small.len() && small[key]) || (!pair && !(key < big.len() && big[key])) { continue }
+        }
+        let size = out.len()
+        if size > 0 && out[size - 1].to == i && t.gap.joins { out[size - 1].to = i + 1 }
+        else { out.push(Name { from: i, to: i + 1, initials: NONE }) }
+    }
+    for n in 0..out.len() {
+        let name = out[n]
+        if name.to - name.from == 1 { out[n].initials = ts[name.from].name; continue }
+        let first: Vec<u32> = []
+        for i in name.from..name.to { first.push(ts[i].initial) }
+        out[n].initials = w.id(string(first))
+    }
+    out
+}
+
+priv fn prepare(mut c: Checker, claim: Claim, mut m: Match) -> Said needs { Libm } {
+    let ts = tokens(claim.text, claim.opens, mut c.book.words, mut m)
+    let s = sentence(c.book.words, move ts, .Claim)
+    s.names = names_in(mut c.book.words, c.small, c.big, s.tokens)
+    let said = Said { s: move s }
+    let in_names: Vec<bool> = Vec.filled(said.s.tokens.len(), false)
+    for name in said.s.names {
+        put(mut said.known, name.initials)
+        for i in name.from..name.to { in_names[i] = true; put(mut said.named, said.s.tokens[i].key) }
+    }
+    for i in 0..said.s.tokens.len() {
+        let t = said.s.tokens[i]
+        put(mut said.known, t.name)
+        put(mut said.every, t.key)
+        if t.sort == .Word && !in_names[i] { put(mut said.plain, t.key) }
+    }
+    for q in spans(QUOTE, claim.text, mut m) {
+        let quote = claim.text[q.from..q.to]
+        if words_in(quote) < 3 { continue }
+        let inside = quote[1..quote.len() - 1].to_vec()
+        let pieces: Vec<Vec<u32>> = []
+        let cuts = spans(CUT, inside, mut m)
+        let at: u64 = 0
+        for k in 0..cuts.len() + 1 {
+            let end = if k < cuts.len() { cuts[k].from } else { inside.len() }
+            if !is_blank(inside[at..end]) {
+                let lows: Vec<u32> = []
+                for t in tokens(inside[at..end], true, mut c.book.words, mut m) { lows.push(t.low) }
+                pieces.push(move lows)
+            }
+            if k < cuts.len() { at = cuts[k].to }
+        }
+        said.quotes.push(Quote { text: string(quote), pieces: move pieces })
+    }
+
+    let n = c.book.all.len()
+    let size = said.s.keys.len()
+    said.width = std.num.max((size + 63) / 64, 1)
+    said.hits = Vec.filled(n * said.width, 0u64)
+    said.shares = Vec.filled(n, 0u32)
+    said.plain_bits = Vec.filled(said.width, 0u64)
+    said.named_bits = Vec.filled(said.width, 0u64)
+    for k in 0..size {
+        let key = said.s.keys[k]
+        let bit = 1u64 << (k % 64)
+        let has_it: u64 = 0
+        if key.to_u64() < c.where_.len() {
+            has_it = c.where_[key.to_u64()].len()
+            for id in c.where_[key.to_u64()] {
+                said.hits[id.to_u64() * said.width + k / 64] |= bit
+                said.shares[id.to_u64()] += 1
+            }
+        }
+        if has(said.plain, key) { said.plain_bits[k / 64] |= bit }
+        if has(said.named, key) { said.named_bits[k / 64] |= bit }
+        // Rare words count more, and a word that no source has counts most.
+        said.weights.push(exactly(Libm.log((n + 1).to_f64() / (has_it.to_f64() + 0.5))))
+    }
+    said.more = said.hits.clone()
+    for t in said.s.tokens {
+        if t.round == 0 { continue }
+        let k = place_of(said.s.keys, t.key)
+        for figure in c.figures {
+            if figure == t.key || !holds(c.book.words, figure, t) { continue }
+            for id in c.where_[figure.to_u64()] { said.more[id.to_u64() * said.width + k / 64] |= 1u64 << (k % 64) }
+        }
+    }
+    said
+}
+
+// The weight of a set of keys.
+priv fn weigh(said: Said, bits: [u64]) -> f64 {
+    let sum = Exact {}
+    for i in 0..bits.len() {
+        let left = bits[i]
+        while left != 0 {
+            let k = left.trailing_zeros()
+            let x = said.weights[i * 64 + k]
+            sum = Exact { a: sum.a + x.a, b: sum.b + x.b, c: sum.c + x.c }
+            left = left & (left - 1)
+        }
+    }
+    rounded(sum)
+}
+
+priv fn check(mut c: Checker, claim: Claim, mut m: Match) -> Result needs { Libm } {
+    let out = Result { line: claim.line, claim: string(claim.text), cites: claim.cites.clone() }
+    let cites: Vec<u64> = []
+    for n in claim.cites {
+        let there = for s in c.sources { if s.number == n { break true } } else { false }
+        if there { cites.push(n) } else { out.no_text.push(n) }
+    }
+    if cites.is_empty() { out.verdict = "no text"; return out }
+    let said = prepare(mut c, claim, mut m)
+    let found: Vec<Found> = []
+    for n in cites { for s in c.sources { if s.number == n { if look(c, said, s) is .Some(x) { found.push(move x) } } } }
+    let best = Found {}
+    let carry: Vec<u64> = []
+    for i in 0..found.len() {
+        if i == 0 || (found[i].ok() && !best.ok()) || (found[i].ok() == best.ok() && found[i].share > best.share) { best = found[i].clone() }
+        if found[i].ok() { carry.push(found[i].source) }
+    }
+    if carry.is_empty() {               // each of several sources may carry a part
+        if together(c, said, found) is .Some(parts) {
+            for x in parts.of { carry.push(x) }
+            out.together = carry.clone()
+            best = parts.found.clone()
+        }
+    }
+    let other = false
+    if carry.is_empty() {
+        for s in c.sources {
+            if has_number(cites, s.number) { continue }
+            if look(c, said, s) is .Some(x) { if x.ok() && (!other || x.share > best.share) { best = move x; other = true } }
+        }
+    }
+    out.verdict = if other { "other source" }
+        else if carry.is_empty() && best.wrong_number && !best.wrong_word && !best.differs.is_empty() && best.rest >= ENOUGH { "other number" }
+        else if !out.no_text.is_empty() { "no text" } else if !carry.is_empty() { "supported" } else { "not found" }
+    let open = !carry.is_empty() || out.verdict != "no text"
+    if !carry.is_empty() || out.verdict == "no text" { for n in cites { if !has_number(carry, n) { out.not_found_in.push(n) } } }
+    if !best.passage.is_empty() && open {
+        out.source_line = c.book.all[best.passage[0].to_u64()].line
+        for i in 0..best.passage.len() {
+            if i > 0 { out.text.push(" ") }
+            out.text.push(c.book.all[best.passage[i].to_u64()].text)
+        }
+        out.elsewhere = elsewhere(c, said, best)
+        out.found = .Some(move best)
+    }
+    out
+}
+
+priv fn has_number(set: Vec<u64>, n: u64) -> bool {
+    for x in set { if x == n { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct Run { from: u64, size: u64 }
+
+priv fn with_above(b: Book, run: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..run.len() { put(mut out, run[i]) }
+    for i in 0..run.len() { for x in b.all[run[i].to_u64()].above { put(mut out, x) } }
+    out
+}
+
+// The passage of this source that carries the claim best.
+priv fn look(c: Checker, said: Said, source: Source) -> Option<Found> {
+    let whole = source.whole.view_of()
+    let all = c.book.all.view_of()
+    let width = said.width
+    let runs: Vec<Run> = []
+    let there: Vec<u64> = []                    // for each run: the keys of the claim that stand there or above it
+    for i in 0..whole.len() {
+        let first = whole[i].to_u64()
+        if said.shares[first] == 0 { continue }
+        let bits: Vec<u64> = Vec.filled(width, 0u64)
+        for size in 1..SIZE + 1 {
+            if i + size > whole.len() { break }
+            let last = whole[i + size - 1].to_u64()
+            for w in 0..width { bits[w] |= said.more[last * width + w] }
+            for x in all[last].above { for w in 0..width { bits[w] |= said.more[x.to_u64() * width + w] } }
+            if said.shares[last] == 0 || all[last].part != all[first].part { continue }
+            runs.push(Run { from: i, size })
+            for w in 0..width { there.push(bits[w]) }
+        }
+    }
+    if runs.is_empty() { return .None }
+    let every: Vec<u64> = Vec.filled(width, 0u64)
+    for k in 0..said.s.keys.len() { every[k / 64] |= 1u64 << (k % 64) }
+    let enough = ENOUGH * weigh(said, every)
+    let plain: Vec<f64> = []
+    let most = 0.0
+    let some = every.clone()
+    for r in 0..runs.len() {
+        for w in 0..width { some[w] = there[r * width + w] & said.plain_bits[w] }
+        let x = weigh(said, some)
+        if r == 0 || x > most { most = x }
+        plain.push(x)
+    }
+    most -= SLACK * weigh(said, said.plain_bits)
+    // Here every name counts as found. 'compare' looks at the names one by one.
+    let good: Vec<Run> = []
+    for r in 0..runs.len() {
+        if plain[r] < most { continue }
+        for w in 0..width { some[w] = there[r * width + w] | said.named_bits[w] }
+        if weigh(said, some) >= enough { good.push(runs[r]) }
+    }
+    if !good.is_empty() {
+        let list = compare(c.book, said, good, whole)
+        let best: u64 = 0
+        for i in 1..list.len() {
+            let (x, y) = (list[i].ok(), list[best].ok())
+            if (x && !y) || (x == y && (list[i].share > list[best].share ||
+                (list[i].share == list[best].share && list[i].passage.len() < list[best].passage.len()))) { best = i }
+        }
+        let out = list[best].clone()
+        out.source = source.number
+        return .Some(out)
+    }
+    // Nothing carries the claim: this passage only shows what the source says instead.
+    let near = runs[0]
+    let top = -1.0
+    for r in 0..runs.len() {
+        let x = weigh(said, there[r * width..(r + 1) * width]) + plain[r]
+        if x > top || (x == top && runs[r].size < near.size) { top = x; near = runs[r] }
+    }
+    let one: Vec<Run> = [near]
+    let list = compare(c.book, said, one, whole)
+    let out = list[0].clone()
+    if !out.wrong_number && !out.wrong_word { out.wrong_word = true }
+    out.source = source.number
+    .Some(out)
+}
+
+priv struct Parts { found: Found, of: Vec<u64> }
+
+// The fewest of these passages that carry the claim together.
+priv fn together(c: Checker, said: Said, found: Vec<Found>) -> Option<Parts> {
+    if found.len() < 2 { return .None }
+    let used: Vec<u64> = []
+    for i in 0..found.len() { used.push(i) }
+    let best = join(c, said, found, used)
+    if !best.ok() { return .None }
+    for i in 0..found.len() {
+        let rest: Vec<u64> = []
+        for x in used { if x != i { rest.push(x) } }
+        if rest.is_empty() { continue }
+        let less = join(c, said, found, rest)
+        if less.ok() { used = move rest; best = move less }
+    }
+    let of: Vec<u64> = []
+    for i in used { of.push(found[i].source) }
+    .Some(Parts { found: move best, of: move of })
+}
+
+priv fn join(c: Checker, said: Said, found: Vec<Found>, used: Vec<u64>) -> Found {
+    let run: Vec<u32> = []
+    let whole: Vec<u32> = []
+    for i in used {
+        for x in found[i].passage { run.push(x) }
+        for s in c.sources { if s.number == found[i].source { for x in s.whole { whole.push(x) } } }
+    }
+    let list = match_runs(c.book, said, [move run], whole)
+    let out = list[0].clone()
+    out.source = found[used[0]].source
+    out
+}
+
+priv fn compare(b: Book, said: Said, runs: Vec<Run>, whole: [u32]) -> Vec<Found> {
+    let lists: Vec<Vec<u32>> = []
+    for r in runs { lists.push(whole[r.from..r.from + r.size].to_vec()) }
+    match_runs(b, said, lists, whole)
+}
+
+priv fn has_any(b: Book, near: [u32], key: u32) -> bool {
+    for i in 0..near.len() { if has(b.all[near[i].to_u64()].keys, key) { return true } }
+    false
+}
+
+// Compare a claim with passages of a source: its numbers and names, then its other words.
+priv fn match_runs(b: Book, said: Said, runs: Vec<Vec<u32>>, whole: [u32]) -> Vec<Found> {
+    let ts = said.s.tokens.view_of()
+    let seen: Vec<u32> = []
+    let slot: Map<u32, u64> = Map.new()
+    for run in runs {
+        for s in with_above(b, run) { if !slot.contains(s) { slot.insert(s, seen.len()); seen.push(s) } }
+    }
+    let items: Vec<Item> = []
+    for i in said.s.numbers { if ts[i].low != ONE { items.push(item(b, said, i, i + 1, seen, whole)) } }
+    for name in said.s.names { items.push(item(b, said, name.from, name.to, seen, whole)) }
+    let later: Vec<Option<Vec<Place>>> = []         // the rivals in the whole source, when somebody asks for them
+    for _ in items { later.push(.None) }
+    let nots = denied(b, said, whole)
+    let misquotes: Vec<str> = []
+    for q in said.quotes { if !is_quoted(b, q, whole) { misquotes.push(q.text.clone()) } }
+    let closest = NONE                              // what this sentence says counts, whatever the passage is
+    for i in 0..whole.len() {
+        let id = whole[i].to_u64()
+        if b.all[id].form != .Head && (closest == NONE || said.shares[id] > said.shares[closest.to_u64()]) { closest = whole[i] }
+    }
+    let size = said.s.keys.len()
+    let out: Vec<Found> = []
+    for run in runs {
+        let near = with_above(b, run)
+        let f = Found { passage: run.clone() }
+        let lost: Vec<bool> = Vec.filled(size, false)
+        let lost_numbers: Vec<bool> = Vec.filled(size, false)
+        for key in said.plain { if !has_any(b, near, key) { lost[place_of(said.s.keys, key)] = true } }
+        let owns: Vec<Vec<Place>> = []
+        for it in items {
+            let own: Vec<Place> = []
+            for s in near { for p in it.places[slot.lookup(s) ?? 0].own { own.push(p) } }
+            owns.push(move own)
+        }
+        let swapped = exchanged(b, said, items, owns)
+        for n in 0..items.len() {
+            let answer = wrong(b, said, items[n], run, near, owns[n], slot, swapped[n], whole, mut later[n])
+            if answer is .Right { continue }
+            let number = items[n].number
+            for key in items[n].keys { if number { lost_numbers[place_of(said.s.keys, key)] = true } else { lost[place_of(said.s.keys, key)] = true } }
+            if number { f.wrong_number = true } else { f.wrong_word = true }
+            if !number || owns[n].is_empty() { f.lost.push(Span { from: items[n].from, to: items[n].to }) }
+            match move answer {
+                .Other(pair) => { f.missing.push(pair.claim.clone()); f.differs.push(move pair) }
+                _ => f.missing.push(phrase(b.words, ts, items[n].from, items[n].to))
+            }
+        }
+        for k in 0..size { if lost_numbers[k] { lost[k] = false } }                 // a unit goes with its number
+        for t in ts { if t.sort == .Word && lost[place_of(said.s.keys, t.key)] && has(said.plain, t.key) { f.missing.push(b.words.text(t.raw).to_owned()) } }
+        let before = f.missing.len()
+        for word in small_words(b, said, near) {                                    // 'more' in 'more than 300'
+            let there = for i in 0..before { if f.missing[i].starts_with("$word ") { break true } } else { false }
+            if !there { f.missing.push(word.clone()) }
+        }
+        let main: Option<u32> = .None
+        for s in near {
+            if b.all[s.to_u64()].form == .Head && !has(run, s) { continue }
+            if main is .Some(x) && said.shares[s.to_u64()] <= said.shares[x.to_u64()] { continue }
+            main = .Some(s)
+        }
+        let no = if main is .Some(x) { says_no(said, b.all[x.to_u64()]) } else { false }
+        let wide = run.clone()
+        if closest != NONE { put(mut wide, closest) }
+        let turns: Vec<Pair> = []
+        for x in nots {
+            let raw = b.words.text(ts[x.at].raw)
+            if ts[x.at].turned == 1 { if !no { turns.push(Pair { claim: "not $raw", source: x.source.clone() }) } }
+            else { turns.push(Pair { claim: raw.to_owned(), source: x.source.clone() }) }
+        }
+        opposites(b, said, wide, mut turns)
+        turned(b, said, wide, main, mut turns)
+        for q in misquotes { turns.push(Pair { claim: q.clone(), source: "" }) }
+        if main is .Some(x) { if other_side(b, said, b.all[x.to_u64()]) is .Some(pair) { turns.push(move pair) } }
+        if !turns.is_empty() { f.wrong_word = true }
+        for pair in move turns { f.differs.push(move pair) }
+        let there: Vec<u64> = Vec.filled(said.width, 0u64)
+        let right: Vec<u64> = Vec.filled(said.width, 0u64)
+        let every: Vec<u64> = Vec.filled(said.width, 0u64)
+        for k in 0..size {
+            let bit = 1u64 << (k % 64)
+            every[k / 64] |= bit
+            if !lost_numbers[k] { right[k / 64] |= bit }
+            if !lost_numbers[k] && !lost[k] { there[k / 64] |= bit }
+        }
+        let has_weight = weigh(said, there)
+        f.share = has_weight / not_zero(weigh(said, every))
+        f.rest = has_weight / not_zero(weigh(said, right))
+        out.push(move f)
+    }
+    out
+}
+
+priv fn not_zero(x: f64) -> f64 { if x == 0.0 { 1.0 } else { x } }
+
+priv enum Answer { Right, Missing, Other(Pair) }
+
+// Is it at its right place in this passage? Or else: what the claim says and what the passage says, if that is known.
+priv fn wrong(b: Book, said: Said, it: Item, run: [u32], near: [u32], own: Vec<Place>, slot: Map<u32, u64>, swapped: Option<Place>, whole: [u32],
+    mut later: Option<Vec<Place>>) -> Answer {
+    let w = b.words
+    let ts = said.s.tokens.view_of()
+    let i = it.from
+    let rivals: Vec<Place> = []
+    let mine = ts[i].key
+    for n in 0..near.len() {
+        let s = near[n]
+        for p in it.places[slot.lookup(s) ?? 0].rivals {
+            let key = b.all[p.s.to_u64()].tokens[p.from].key
+            if !it.number || key == mine || !has(said.s.keys, key) { rivals.push(p) }            // those that the claim does not have
+        }
+    }
+    let other: Option<Place> = .None
+    let stands_there = false
+    let beyond_it: Option<Pair> = .None
+    if it.number {
+        let here = for p in own { if has(run, p.s) { break true } } else { false }
+        if here && has_word(b, said.s, i) {
+            let worded = for p in own { if has_word(b, b.all[p.s.to_u64()], p.from) { break true } } else { false }
+            if !worded {
+                let kept: Vec<Place> = []
+                for p in rivals { if !has_word(b, b.all[p.s.to_u64()], p.from) { kept.push(p) } }       // only these can be compared with it
+                rivals = move kept
+                let words = around(ts, it.from, it.to)
+                let beside = for p in own { if meet(words, around(b.all[p.s.to_u64()].tokens, p.from, p.to)) { break true } } else { false }
+                if !beside {            // and one that has all the words around it, anywhere in the source
+                    ask(b, said, it, whole, mut later)
+                    for p in later ?? [] {
+                        let s = b.all[p.s.to_u64()]
+                        let key = s.tokens[p.from].key
+                        if all_in(words, around(s.tokens, p.from, p.to)) && (key == mine || !has(said.s.keys, key)) { rivals.push(p) }
+                    }
+                }
+            }
+        }
+        // In the first row or column of a table it says what the cells are.
+        let label = for p in own { if !b.all[p.s.to_u64()].cells.is_empty() && !in_cell(b, p) { break true } } else { false }
+        if !label {
+            other = instead(b, said, it, own, rivals)
+            if other is .None { other = swapped }
+            if other is .None && !own.is_empty() {
+                ask(b, said, it, whole, mut later)
+                let all = later ?? []
+                other = with_another(b, said, i, own, all)
+                if other is .None { other = better_cell(b, said, i, own, all) }
+            }
+        }
+        if own.is_empty() {             // the same number with another unit says most
+            for p in rivals { if b.all[p.s.to_u64()].tokens[p.from].key == mine { other = .Some(p); break } }
+        }
+        stands_there = !own.is_empty()
+        beyond_it = beyond(b, said, i, own)
+    } else {
+        other = instead(b, said, it, own, rivals)
+        if other is .None { other = swapped }
+        if other is .None { other = it.owner }
+        stands_there = has_name(b, said, it, near, whole)
+    }
+    if other is .Some(p) {
+        if stands_there && own.is_empty() { return .Right }
+        return .Other(Pair { claim: phrase(w, ts, it.from, it.to), source: phrase(w, b.all[p.s.to_u64()].tokens, p.from, p.to) })
+    }
+    if move beyond_it is .Some(pair) { return .Other(move pair) }
+    if stands_there { .Right } else { .Missing }
+}
+
+// Its rivals in the whole source.
+priv fn ask(b: Book, said: Said, it: Item, whole: [u32], mut later: Option<Vec<Place>>) {
+    if later is .Some(_) { return }
+    let out: Vec<Place> = []
+    for i in 0..whole.len() {
+        let places = find(b, said, it, whole[i])
+        for p in places.rivals { out.push(p) }
+    }
+    later = .Some(move out)
+}
+
+// Missing numbers and names that stand in another passage of the source, with the line.
+priv fn elsewhere(c: Checker, said: Said, f: Found) -> Vec<Elsewhere> {
+    let out: Vec<Elsewhere> = []
+    let b = c.book
+    let ts = said.s.tokens.view_of()
+    for x in f.lost {
+        let names: Vec<u32> = []
+        for i in x.from..x.to { put(mut names, ts[i].name) }
+        for source in c.sources {
+            if source.number != f.source { continue }
+            for id in source.whole {
+                if has(f.passage, id) { continue }
+                let s = b.all[id.to_u64()]
+                let there = if ts[x.from].sort == .Number { for k in s.numbers { if holds(b.words, s.tokens[k].key, ts[x.from]) { break true } } else { false } }
+                    else { all_in(names, s.spelled) }
+                if there { out.push(Elsewhere { what: phrase(b.words, ts, x.from, x.to), line: s.line }); break }
+            }
+        }
+    }
+    out
+}

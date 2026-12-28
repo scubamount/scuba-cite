@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         print(f"scuba-cite: {plain(str(error))}", file=sys.stderr)
         return 2
-    results = [checker.check(claim) for claim in said]
+    results = [checker.check(claim, review=not args.json) for claim in said]
     for r in results:
         if "source" in r:
             r["file"] = files[r["source"]].as_posix()
@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
         for r in results:
             print(as_text(r, args.report))
         print(f"\n{len(results)} claims: " + ", ".join(f"{counts[v]} {v}" for v in VERDICTS if counts[v]) + ".")
+        if counts["not found"]:
+            print("For 'not found', check numbers and changes first. A fair rewrite can use different words. Read the cited text.")
         if bare:
             print(f"{bare} sentences cite nothing and were not checked.")
         if listed:
@@ -69,7 +71,8 @@ def as_text(r: dict, report: Path) -> str:
     def numbers(key: str) -> str:
         return ", ".join(map(str, r[key]))
     cites = "".join(f"[{n}]" for n in r["cites"])
-    lines = [f"{r['verdict']:12}  {r['claim']} {cites}  ({plain(report.name)}:{r['line']})"]
+    label = r.get("review", r["verdict"])
+    lines = [f"{label:12}  {r['claim']} {cites}  ({plain(report.name)}:{r['line']})"]
     if "no_text" in r:
         lines.append(f"no file for source {numbers('no_text')}")
     if "together" in r:

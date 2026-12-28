@@ -133,7 +133,7 @@ def measure(folder: Path, keep: Path) -> str:
     for name, claims in ("Close to the words of the source", close), ("In other words", free):
         lines.append(f"| {name} | {len(claims)} | {sum(c['verdict'] != 'supported' for c in claims)} |")
     lines += ["", "| Wrong claims | Copies | Found | Verdicts |", "|---|---:|---:|---|"]
-    for kind, name in (("digit", "A digit changed"), ("number", "A number from elsewhere in the source"),
+    for kind, name in (("digit", "A digit or number word changed"), ("number", "A number from elsewhere in the source"),
                        ("swap", "Two numbers of the claim exchanged"), ("unit", "Another unit, \"miles\" for \"kilometres\""),
                        ("name", "Another name from the source"), ("mixed", "The first name of one, the last name of another"),
                        ("source", "Another source cited"), ("made-up", "A claim that no source holds"), ("twisted", "A wrong claim in the words of its source"), ("not", "A \"not\" added"),

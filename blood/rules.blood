@@ -1,0 +1,715 @@
+namespace cite
+
+// The rules: is each number, name and small word of a claim at its right place in a passage?
+// The same steps as scuba_cite/rules.py.
+
+priv const APART: u64 = 12      // only numbers and names that are so close in the claim can have changed places
+
+// A number or a name in a sentence of a source.
+@derive(Copy)
+priv struct Place { s: u32, from: u64, to: u64 }
+
+// What the claim says, and what the source says.
+priv struct Pair { claim: str, source: str }
+
+priv struct Quote { text: str, pieces: Vec<Vec<u32>> }
+
+// A claim, ready to be compared. Its keys have places, and a set of them is a list of bits.
+priv struct Said {
+    s: Sentence
+    named: Vec<u32> = []
+    plain: Vec<u32> = []
+    known: Vec<u32> = []            // 'US' is also United States
+    quotes: Vec<Quote> = []
+    every: Vec<u32> = []            // the key of each word, also of those without content
+    width: u64 = 1
+    hits: Vec<u64> = []             // for each sentence: the keys that it has
+    more: Vec<u64> = []             // the same with the rounded numbers
+    shares: Vec<u32> = []           // for each sentence: how many
+    weights: Vec<Exact> = []        // of each key
+    plain_bits: Vec<u64> = []
+    named_bits: Vec<u64> = []
+}
+
+// A number or a name of a claim.
+priv struct Item {
+    from: u64
+    to: u64
+    number: bool
+    keys: Vec<u32> = []
+    names: Vec<u32> = []
+    owner: Option<Place> = .None
+    places: Vec<Places> = []        // for each sentence of the passages
+}
+
+priv struct Places { own: Vec<Place> = [], rivals: Vec<Place> = [] }
+
+priv fn item(b: Book, said: Said, from: u64, to: u64, seen: [u32], whole: [u32]) -> Item {
+    let ts = said.s.tokens.view_of()
+    let out = Item { from, to, number: said.s.sorts[from] != 0 }
+    for i in from..to {
+        if ts[i].sort != .Stop { put(mut out.keys, ts[i].key) }
+        out.names.push(ts[i].name)
+    }
+    if out.number {
+        let u = unit(b.words, ts, from)
+        for i in u.from..u.to { if ts[i].sort != .Stop { put(mut out.keys, ts[i].key) } }
+    } else { out.owner = mixed(b, out.names, whole) }
+    for i in 0..seen.len() {
+        let found = find(b, said, out, seen[i])
+        out.places.push(move found)
+    }
+    out
+}
+
+// Its places in a sentence, and those of its rivals.
+priv fn find(b: Book, said: Said, it: Item, id: u32) -> Places {
+    let s = b.all[id.to_u64()]
+    let out = Places {}
+    if it.number {
+        for k in s.numbers {
+            if !same_label(b.words, said.s.tokens, it.from, s.tokens, k) { continue }
+            let here = Place { s: id, from: k, to: k + 1 }
+            if holds(b.words, s.tokens[k].key, said.s.tokens[it.from]) && same_unit(b, said.s, it.from, s, k) { out.own.push(here) }
+            else if s.sorts[k] == said.s.sorts[it.from] { out.rivals.push(here) }
+        }
+        return out
+    }
+    for name in s.names {
+        let here = Place { s: id, from: name.from, to: name.to }
+        let shared = false
+        let known = has(said.known, name.initials)
+        for k in name.from..name.to {
+            if has(it.names, s.tokens[k].name) { shared = true }
+            if has(said.known, s.tokens[k].name) { known = true }
+        }
+        let other = relative(b.words, s.tokens, name, it.names)
+        if !other && shared { out.own.push(here) }
+        else if other || (!known && same_role(b.words, said.s.tokens, it.from, s.tokens, name.from)) { out.rivals.push(here) }
+    }
+    out
+}
+
+// Is this number of the report the number of a source?
+priv fn holds(w: Words, found: u32, t: Token) -> bool {
+    if found == t.key { return true }
+    let want = w.text(t.key)
+    if want.ends_with("0s") {           // the 1990s
+        let k = runes(w.text(found))
+        if k.len() != 4 { return false }
+        for c in k { if !is_digit(c) { return false } }
+        return string(k[0..3]) == want[0..want.len() - 2]
+    }
+    if t.round == 0 || !w.at(t.key).plain || !w.at(found).plain { return false }
+    rounds_to(want, t.round, w.text(found))
+}
+
+// Two people can have the same last name.
+priv fn relative(w: Words, ts: [Token], name: Name, other: [u32]) -> bool {
+    if name.to - name.from != 2 || other.len() != 2 || ts[name.from + 1].name != other[1] || ts[name.from].name == other[0] { return false }
+    let first = runes(w.text(other[0]))
+    let one = runes(w.text(ts[name.from].name))
+    !first.is_empty() && !(!one.is_empty() && one[0] == first[0])
+}
+
+// Can one name stand for the other? A place can not stand for a person. After 'of' it can be anything.
+priv fn same_role(w: Words, a: [Token], x: u64, b: [Token], y: u64) -> bool {
+    let one = role(w, a, x)
+    let two = role(w, b, y)
+    one == two || one == 1 || two == 1
+}
+
+priv fn role(w: Words, ts: [Token], from: u64) -> u8 {
+    for back in 1..std.num.min(from, 2) + 1 {
+        let key = ts[from - back].key
+        if key == THE { continue }
+        return if key == OF { 1 } else if w.at(key).place { 2 } else { 0 }
+    }
+    0
+}
+
+priv fn stands(b: Book, t: Token, where_: [u32]) -> bool {     // 'CEO' also stands in 'chief executive officer'
+    let short = b.words.at(t.raw).size > 1 && b.words.at(t.raw).upper
+    let name = b.words.text(t.name)
+    for i in 0..where_.len() {
+        let s = b.all[where_[i].to_u64()]
+        if has(s.spelled, t.name) || (short && s.initials.contains(name)) { return true }
+    }
+    false
+}
+
+priv fn has_name(b: Book, said: Said, it: Item, near: [u32], whole: [u32]) -> bool {
+    let lack: Vec<u64> = []
+    for i in it.from..it.to { if !stands(b, said.s.tokens[i], near) { lack.push(i) } }
+    if lack.is_empty() { return true }
+    if it.to - it.from > 1 {
+        for name in said.s.names {
+            if name.from != it.from { continue }
+            for i in 0..near.len() { if has(b.all[near[i].to_u64()].spelled, name.initials) { return true } }
+        }
+    }
+    // A last name alone may stand for a full name given elsewhere in the source.
+    for i in lack { if !stands(b, said.s.tokens[i], whole) { return false } }
+    for i in 0..near.len() {
+        let s = b.all[near[i].to_u64()]
+        for name in s.names {
+            let inside = for k in name.from..name.to { if !has(it.names, s.tokens[k].name) { break false } } else { true }
+            if inside { return true }
+        }
+    }
+    false
+}
+
+// What stands in the passage instead? Each of these rules answers with the other number or name.
+
+// How many of the words around it are the same in the claim and at this place.
+priv fn fit(b: Book, said: Said, from: u64, to: u64, p: Place, wide: bool) -> i64 {
+    let s = b.all[p.s.to_u64()]
+    let words = around(said.s.tokens, from, to)
+    if !s.cells.is_empty() { return common(words, belongs(b, s, p.from).counts).to_i64() }
+    let n = if wide { common(words, s.keys) } else { common(words, around(s.tokens, p.from, p.to)) }
+    let (left, right) = sides_of(b.words, said.s.tokens, from, to)
+    let (before, after) = sides_of(b.words, s.tokens, p.from, p.to)
+    if left != NONE && left == before { n += 1 }
+    if right != NONE && right == after { n += 1 }
+    n.to_i64()
+}
+
+// The one that fits best. When the passage has the claim's own number or name too, the other one has to fit clearly better.
+priv fn instead(b: Book, said: Said, it: Item, own: [Place], rivals: [Place]) -> Option<Place> {
+    let best: Option<Place> = .None
+    let most: i64 = 0
+    for r in 0..rivals.len() {
+        let rival = rivals[r]
+        let wide = own.len() > 0                // in another sentence, all its words count
+        for i in 0..own.len() { if own[i].s == rival.s { wide = false; break } }
+        let ahead = fit(b, said, it.from, it.to, rival, wide) - 1
+        if ahead <= most { continue }
+        let mine: i64 = 0
+        for i in 0..own.len() { mine = std.num.max(mine, fit(b, said, it.from, it.to, own[i], wide)) }
+        if ahead - mine > most { best = .Some(rival); most = ahead - mine }
+    }
+    best
+}
+
+// The number that has the claim's word or year beside it, when the claim's own number has another word or year there.
+priv fn with_another(b: Book, said: Said, i: u64, own: [Place], rivals: [Place]) -> Option<Place> {
+    if rivals.len() == 0 { return .None }
+    let mine = belongs(b, said.s, i)
+    let theirs: Vec<Beside> = []
+    let kept: Vec<Beside> = []
+    for n in 0..own.len() { theirs.push(belongs(b, b.all[own[n].s.to_u64()], own[n].from)) }
+    for n in 0..rivals.len() { kept.push(belongs(b, b.all[rivals[n].s.to_u64()], rivals[n].from)) }
+    for field in 0..4u64 {
+        let words = beside_of(mine, field)
+        if field == 0 {
+            for n in 0..rivals.len() {
+                let near = for x in 0..own.len() { if own[x].s == rivals[n].s { break true } } else { false }
+                if !near || !same_unit(b, said.s, i, b.all[rivals[n].s.to_u64()], rivals[n].from) { continue }
+                let better = for other in theirs { if !(meet(words, other.counts) && less(words, other.counts, kept[n].counts)) { break false } } else { true }
+                if better { return .Some(rivals[n]) }
+            }
+        }
+        if words.len() == 0 { continue }
+        let apart = for other in theirs { let x = beside_of(other, field); if x.len() == 0 || meet(x, words) { break false } } else { true }
+        if !apart { continue }
+        for n in 0..rivals.len() {
+            if !meet(if field == 0 { kept[n].word.view_of() } else { beside_of(kept[n], field) }, words) { continue }
+            if field == 3 && b.all[rivals[n].s.to_u64()].above != b.all[own[0].s.to_u64()].above { continue }
+            // The source can have two words for one thing, '482 adults' and '300 participants'. So the words around it have to agree.
+            if field > 0 { return .Some(rivals[n]) }
+            let here = fit(b, said, i, i + 1, rivals[n], false)
+            let ahead = for x in 0..own.len() { if here <= fit(b, said, i, i + 1, own[x], false) { break false } } else { true }
+            if ahead { return .Some(rivals[n]) }
+        }
+    }
+    .None
+}
+
+// Are the words that a and w share fewer than those that b and w share, and are they all among them?
+priv fn less(w: [u32], a: [u32], b: [u32]) -> bool {
+    let more = false
+    for i in 0..w.len() {
+        if has(a, w[i]) { if !has(b, w[i]) { return false } }
+        else if has(b, w[i]) { more = true }
+    }
+    more
+}
+
+priv fn beside_of(x: Beside, field: u64) -> [u32] {
+    if field == 0 { x.counts } else if field == 1 { x.year } else if field == 2 { x.event } else { x.label }
+}
+
+// The number in another cell of the table, when the claim names its row and its column better.
+priv fn better_cell(b: Book, said: Said, i: u64, own: [Place], rivals: [Place]) -> Option<Place> {
+    let rows: u64 = 0
+    let columns: u64 = 0
+    for n in 0..own.len() {
+        if !in_cell(b, own[n]) { return .None }
+        let (row, column) = named(b, said, i, own[n])
+        if n == 0 || row + column > rows + columns { rows = row; columns = column }
+    }
+    let best: Option<Place> = .None
+    let most = rows + columns
+    let mine = belongs(b, said.s, i)
+    for n in 0..rivals.len() {
+        let p = rivals[n]
+        let s = b.all[p.s.to_u64()]
+        if !in_cell(b, p) { continue }
+        let near = for x in 0..own.len() { if b.all[own[x].s.to_u64()].above == s.above { break true } } else { false }
+        if !near || has(said.s.keys, s.tokens[p.from].key) || !same_unit(b, said.s, i, s, p.from) { continue }
+        let (row, column) = named(b, said, i, p)
+        // When the claim does not name its own column, another one only counts right beside the number: '21,900 tours in 2024'.
+        if columns == 0 {
+            let head = in_table(b, s, p.from).column
+            if !meet(mine.counts, head) && !meet(mine.year, head) { column = 0 }
+        }
+        if row + column > most { best = .Some(p); most = row + column }
+    }
+    best
+}
+
+// Is this number in the inside of a table, not in its first row or first column?
+priv fn in_cell(b: Book, p: Place) -> bool {
+    let s = b.all[p.s.to_u64()]
+    if s.cells.is_empty() || s.cells[p.from] <= s.cells[0] { return false }
+    for h in s.above { if !b.all[h.to_u64()].cells.is_empty() { return true } }
+    false
+}
+
+// How many words of its row and of its column does the claim have for this number?
+priv fn named(b: Book, said: Said, i: u64, p: Place) -> (u64, u64) {
+    let mine = belongs(b, said.s, i)
+    for x in mine.year { put(mut mine.label, x) }
+    let labels = in_table(b, b.all[p.s.to_u64()], p.from)
+    let row: u64 = 0
+    let column: u64 = 0
+    for x in mine.label { if has(labels.row, x) { row += 1 } else if has(labels.column, x) { column += 1 } }
+    (row, column)
+}
+
+// Pairs of the claim of which each fits better at the place of the other: '52 panels on 84,000 hectares'.
+priv fn exchanged(b: Book, said: Said, items: Vec<Item>, owns: Vec<Vec<Place>>) -> Vec<Option<Place>> {
+    let out: Vec<Option<Place>> = []
+    for _ in items { out.push(.None) }
+    for n in 0..items.len() {
+        for m in (if n > APART { n - APART } else { 0 })..n {
+            let ones = owns[n].view_of()
+            let twos = owns[m].view_of()
+            let one = items[n]
+            let two = items[m]
+            if ones.len() == 0 || twos.len() == 0 || said.s.sorts[one.from] != said.s.sorts[two.from] { continue }
+            if said.s.tokens[one.from].key == said.s.tokens[two.from].key || dated(b, said, one, ones) || dated(b, said, two, twos) { continue }
+            let cells: u64 = 0
+            if one.number {
+                for i in 0..ones.len() { if in_cell(b, ones[i]) { cells += 1 } }
+                for i in 0..twos.len() { if in_cell(b, twos[i]) { cells += 1 } }
+            }
+            if cells > 0 && cells < ones.len() + twos.len() { continue }
+            let table = cells > 0
+            let leave: Vec<u32> = []
+            for i in one.from..one.to { leave.push(said.s.tokens[i].key) }
+            for i in two.from..two.to { leave.push(said.s.tokens[i].key) }
+            let (here, there) = (best_at(b, said, one, twos, leave, table), best_at(b, said, two, ones, leave, table))
+            if (here.points > best_at(b, said, one, ones, leave, table).points && there.points > best_at(b, said, two, twos, leave, table).points) ||
+                (one.number && !table && crossed(b, said, one, two, ones, twos)) {
+                out[n] = .Some(here.at)
+                out[m] = .Some(there.at)
+            }
+        }
+    }
+    out
+}
+
+// The same year goes with this number in the claim and in the passage.
+priv fn dated(b: Book, said: Said, it: Item, own: [Place]) -> bool {
+    if !it.number { return false }
+    let year = belongs(b, said.s, it.from).year
+    if year.is_empty() { return false }
+    for i in 0..own.len() { if meet(year, belongs(b, b.all[own[i].s.to_u64()], own[i].from).year) { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct Fitting { points: u64, at: Place }
+
+priv fn best_at(b: Book, said: Said, it: Item, places: [Place], leave: [u32], table: bool) -> Fitting {
+    let mine: Vec<u32> = []
+    if !table { for x in part(b.words, said.s, it.from, it.to) { if !has(leave, x) { mine.push(x) } } }
+    let best = Fitting { points: 0, at: places[0] }
+    for i in 0..places.len() {
+        let points = if table { let (row, column) = named(b, said, it.from, places[i]); row + column }
+            else { common(mine, part(b.words, b.all[places[i].s.to_u64()], places[i].from, places[i].to)) }
+        if points > best.points { best = Fitting { points, at: places[i] } }
+    }
+    best
+}
+
+// Does each of the two numbers have a word that in the passage goes only with the other? 'Voted 4 to 7' for '7 to 4' is the same fault.
+priv fn crossed(b: Book, said: Said, one: Item, two: Item, ones: [Place], twos: [Place]) -> bool {
+    let w = b.words
+    let ts = said.s.tokens.view_of()
+    let i = one.from
+    let j = two.from
+    let pairs = false
+    for x in 0..ones.len() { for y in 0..twos.len() { if ones[x].s == twos[y].s { pairs = true } } }
+    if !pairs { return false }
+    let mine = unit(w, ts, i)
+    let theirs = unit(w, ts, j)
+    if mine.to - mine.from != theirs.to - theirs.from { return false }
+    for n in 0..mine.to - mine.from { if ts[mine.from + n].key != ts[theirs.from + n].key { return false } }
+    let a = words_at(w, said.s, i, ts[i].key, ts[j].key)
+    let c = words_at(w, said.s, j, ts[i].key, ts[j].key)
+    let score = is_score(ts, j, i)          // 'two' is the first of them in the claim
+    for x in 0..ones.len() {
+        for y in 0..twos.len() {
+            if ones[x].s != twos[y].s { continue }
+            let s = b.all[ones[x].s.to_u64()]
+            let k = ones[x].from
+            let n = twos[y].from
+            if score { if is_score(s.tokens, k, n) { continue } else { return false } }
+            let here = words_at(w, s, k, ts[i].key, ts[j].key)
+            let there = words_at(w, s, n, ts[i].key, ts[j].key)
+            if !only_there(a, c, there, here) || !only_there(c, a, here, there) { return false }
+        }
+    }
+    true
+}
+
+// Is there a word in a and not in b that is in c and not in d?
+priv fn only_there(a: [u32], b: [u32], c: [u32], d: [u32]) -> bool {
+    for i in 0..a.len() { if !has(b, a[i]) && has(c, a[i]) && !has(d, a[i]) { return true } }
+    false
+}
+
+priv fn words_at(w: Words, s: Sentence, k: u64, one: u32, two: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for x in part(w, s, k, k + 1) { if x < LEFT && x != one && x != two { out.push(x) } }
+    out
+}
+
+priv fn is_score(ts: [Token], k: u64, n: u64) -> bool { n == k + 2 && ts[k + 1].raw == TO }
+
+// A first name from one person and a last name from another.
+priv fn mixed(b: Book, names: [u32], whole: [u32]) -> Option<Place> {
+    if names.len() < 2 { return .None }
+    let first = names[names.len() - 2]
+    let last = names[names.len() - 1]
+    let seen = false
+    let owner: Option<Place> = .None
+    for i in 0..whole.len() {
+        let s = b.all[whole[i].to_u64()]
+        for n in s.names {
+            if n.to - n.from < 2 { continue }
+            let (has_first, has_last) = (false, false)
+            for k in n.from..n.to {
+                let name = s.tokens[k].name
+                if name == first { has_first = true; if k + 1 < n.to { seen = true } }
+                if name == last { has_last = true; if k > n.from && owner is .None { owner = .Some(Place { s: whole[i], from: n.from, to: n.to }) } }
+            }
+            if has_first && has_last { return .None }
+        }
+    }
+    if !seen || owner is .None { return .None }
+    for i in 0..whole.len() {           // a title, such as 'president'
+        for t in b.all[whole[i].to_u64()].tokens { if t.name == first && !t.capital { return .None } }
+    }
+    owner
+}
+
+// 'More than 300', when the passage says 300 or 'fewer than 300'.
+priv fn beyond(b: Book, said: Said, i: u64, own: [Place]) -> Option<Pair> {
+    if own.len() == 0 { return .None }
+    let w = b.words
+    let ts = said.s.tokens.view_of()
+    let mine = limit(w, ts, i)
+    if mine.is_empty() { return .None }
+    for n in 0..own.len() { if b.all[own[n].s.to_u64()].tokens[own[n].from].key != ts[i].key { return .None } }
+    let sign = limit_of(mine)
+    let strict = sign.len() == 1 && !(mine == "over" && i + 1 < ts.len() && w.at(ts[i + 1].key).time)       // 'over two winters' are two winters
+    let said_there = ""
+    for n in 0..own.len() {
+        let there = b.all[own[n].s.to_u64()].tokens.view_of()
+        let k = own[n].from
+        let theirs = limit(w, there, k)
+        if theirs.is_empty() { if !(strict && exact(w, there, k)) { return .None } }
+        else if limit_of(theirs).byte(0) == sign.byte(0) { return .None }
+        said_there = if theirs.is_empty() { phrase(w, there, k, k + 1) } else { "$theirs ${phrase(w, there, k, k + 1)}" }
+    }
+    .Some(Pair { claim: "$mine ${phrase(w, ts, i, i + 1)}", source: move said_there })
+}
+
+// Words that turn a claim around: what the claim says, and what the source says.
+
+priv struct Denied { at: u64, source: str }
+
+// The words of the claim that have a 'not' on one side only. The sentence of the source with most words of the claim decides.
+priv fn denied(b: Book, said: Said, whole: [u32]) -> Vec<Denied> {
+    let out: Vec<Denied> = []
+    for i in 0..said.s.tokens.len() {
+        let t = said.s.tokens[i]
+        if t.sort == .Stop { continue }
+        let bit = place_of(said.s.keys, t.key)
+        let most: u32 = 0
+        for n in 0..whole.len() {
+            let id = whole[n].to_u64()
+            if said.shares[id] > most && b.all[id].form != .Head && said.hit(id, bit) { most = said.shares[id] }
+        }
+        if most == 0 || t.turned == 2 { continue }
+        let same: Vec<Place> = []
+        let best: i64 = 0
+        for n in 0..whole.len() {
+            let id = whole[n].to_u64()
+            if said.shares[id] != most || b.all[id].form == .Head || !said.hit(id, bit) { continue }
+            for k in 0..b.all[id].tokens.len() {
+                if b.all[id].tokens[k].key != t.key { continue }
+                let p = Place { s: whole[n], from: k, to: k + 1 }
+                let points = fit(b, said, i, i + 1, p, false)
+                if same.is_empty() || points > best { same.clear(); best = points }
+                if points == best { same.push(p) }
+            }
+        }
+        if same.is_empty() { continue }
+        let first = b.words.text(b.all[same[0].s.to_u64()].tokens[same[0].from].raw)
+        if t.turned == 1 {
+            let no = for p in same { if says_not(b.all[p.s.to_u64()], p.from) { break true } } else { false }
+            if !no { out.push(Denied { at: i, source: first.to_owned() }) }
+        } else {
+            let no = for p in same { let x = b.all[p.s.to_u64()].tokens[p.from]; if !(x.turned == 1 || (x.ends && !said.s.denies)) { break false } } else { true }
+            if no { out.push(Denied { at: i, source: "not $first" }) }
+        }
+    }
+    out
+}
+
+priv fn place_of(keys: [u32], x: u32) -> u64 {
+    for i in 0..keys.len() { if keys[i] == x { return i } }
+    keys.len()
+}
+
+priv fn Said.hit(said: Said, id: u64, bit: u64) -> bool { said.hits[id * said.width + bit / 64] >> (bit % 64) & 1 == 1 }
+
+// The part of a sentence up to a semicolon or colon on each side of this word.
+priv fn statement(s: Sentence, k: u64) -> Span {
+    let from = k
+    while from > 0 && !s.tokens[from].gap.parts { from -= 1 }
+    let to = k + 1
+    while to < s.tokens.len() && !s.tokens[to].gap.parts { to += 1 }
+    Span { from, to }
+}
+
+priv fn says_not(s: Sentence, k: u64) -> bool {
+    let part = statement(s, k)
+    for i in part.from..part.to { if s.tokens[i].denies { return true } }
+    false
+}
+
+// Is there a 'not' in the statement that has most words of the claim? 'No device failed' also says it for the pumps.
+priv fn says_no(said: Said, s: Sentence) -> bool {
+    let k: u64 = 0
+    let answer = false
+    let most: u64 = 0
+    while k < s.tokens.len() {
+        let part = statement(s, k)
+        let keys: Vec<u32> = []
+        for i in part.from..part.to { put(mut keys, s.tokens[i].key) }
+        let n = common(keys, said.s.keys)
+        if k == 0 || n > most { most = n; answer = says_not(s, k) }
+        k = part.to
+    }
+    answer
+}
+
+// The parts of a sentence between commas and before 'but' or 'while'.
+priv fn sides(s: Sentence) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u64 = 0
+    for k in 1..s.tokens.len() {
+        let t = s.tokens[k]
+        if t.gap.pause || t.low == BUT || t.low == WHILE || t.low == WHEREAS { out.push(Span { from, to: k }); from = k }
+    }
+    out.push(Span { from, to: s.tokens.len() })
+    out
+}
+
+priv fn keys_in(ts: [Token], at: Span) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in at.from..at.to {
+        let t = ts[k]
+        if (t.sort != .Stop && !in_name(ts, k)) || t.key == FOR || t.key == AGAINST { put(mut out, t.key) }
+    }
+    out
+}
+
+priv fn name_at(s: Sentence, k: u64) -> Option<Name> {
+    for n in s.names { if n.from <= k && k < n.to { return .Some(n) } }
+    .None
+}
+
+// 'In the placebo group 38% fell', when the source says 'in the vitamin group 38% fell, in the placebo group 37%'.
+priv fn other_side(b: Book, said: Said, s: Sentence) -> Option<Pair> {
+    if s.form == .Row { return .None }
+    let parts = sides(s)
+    if parts.len() < 2 || parts.len() > 8 { return .None }
+    let ts = s.tokens.view_of()
+    let mine = keys_in(said.s.tokens, Span { from: 0, to: said.s.tokens.len() })
+    let keys: Vec<Vec<u32>> = []
+    for p in parts { keys.push(keys_in(ts, p)) }
+    for i in 0..parts.len() {
+        for j in 0..parts.len() {
+            if i == j { continue }
+            let there = for key in keys[j] { if has(mine, key) && !has(keys[i], key) { break true } } else { false }
+            if !there { continue }
+            for x in parts[i].from..parts[i].to {
+                if ts[x].sort != .Word || !has(mine, ts[x].key) { continue }
+                let n: u64 = 0
+                for set in keys { if has(set, ts[x].key) { n += 1 } }
+                if n != 1 { continue }
+                for y in parts[j].from..parts[j].to {
+                    if ts[y].sort != .Word || has(mine, ts[y].key) || has(keys[i], ts[y].key) || !sided(b.words, said, s, x, y) { continue }
+                    let one = if name_at(s, x) is .Some(n) { Span { from: n.from, to: n.to } } else { Span { from: x, to: x + 1 } }
+                    let two = if name_at(s, y) is .Some(n) { Span { from: n.from, to: n.to } } else { Span { from: y, to: y + 1 } }
+                    let more = for key in keys[i] {
+                        if !has(mine, key) || has(keys[j], key) { continue }
+                        let inside = for k in one.from..one.to { if ts[k].key == key { break true } } else { false }
+                        if !inside { break true }
+                    } else { false }
+                    if !more { return .Some(Pair { claim: phrase(b.words, ts, one.from, one.to), source: phrase(b.words, ts, two.from, two.to) }) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+// 'vitamin' and 'placebo' before 'group', or two names
+priv fn sided(w: Words, said: Said, s: Sentence, x: u64, y: u64) -> bool {
+    let ts = s.tokens.view_of()
+    if name_at(s, x) is .Some(one) {
+        if name_at(s, y) is .Some(other) {
+            if !same_role(w, ts, one.from, ts, other.from) || has(said.known, other.initials) { return false }
+            for k in other.from..other.to { if has(said.known, ts[k].name) { return false } }
+            return true
+        }
+        return false
+    }
+    if name_at(s, y) is .Some(_) { return false }
+    if w.at(ts[x].key).unit || w.at(ts[y].key).unit { return false }
+    (joined(ts, x) && joined(ts, y) && ts[x + 1].key == ts[y + 1].key) ||
+        (x > 0 && y > 0 && joined(ts, x - 1) && joined(ts, y - 1) && ts[x - 1].key == ts[y - 1].key)
+}
+
+// Two words with content side by side.
+priv fn joined(ts: [Token], k: u64) -> bool {
+    k + 1 < ts.len() && ts[k].sort == .Word && ts[k + 1].sort == .Word && (ts[k + 1].gap.space || ts[k + 1].gap.dash)
+}
+
+// 'Rose' for 'fell'.
+priv fn opposites(b: Book, said: Said, run: [u32], mut out: Vec<Pair>) {
+    let w = b.words
+    for i in 0..said.s.tokens.len() {
+        let t = said.s.tokens[i]
+        if t.turned == 1 || !w.at(t.key).paired { continue }
+        let there = for n in 0..run.len() { if has(b.all[run[n].to_u64()].keys, t.key) { break true } } else { false }
+        if there { continue }
+        for n in 0..run.len() {
+            let s = b.all[run[n].to_u64()]
+            for k in 0..s.tokens.len() {
+                let x = s.tokens[k]
+                if x.turned == 1 || !w.at(x.key).paired || !is_opposite(w.text(t.key), w.text(x.key)) || has(said.every, x.key) { continue }
+                let few = s.keys.len() > 1         // 'Sunday: closed'
+                if few { for key in s.keys { if key != x.key && !has(said.every, key) { few = false; break } } }
+                if few || fit(b, said, i, i + 1, Place { s: run[n], from: k, to: k + 1 }, false) > 1 {
+                    out.push(Pair { claim: w.text(t.raw).to_owned(), source: w.text(x.raw).to_owned() })
+                }
+            }
+        }
+    }
+}
+
+// 'Before' for 'after', or 'all' for 'most', next to the same word.
+priv fn turned(b: Book, said: Said, run: [u32], main: Option<u32>, mut out: Vec<Pair>) {
+    let w = b.words
+    for mine in said.s.small {
+        let group = mine.side / 10
+        let others: Vec<Place> = []
+        let same_side = false
+        let of_main: Option<u64> = .None
+        for n in 0..run.len() {
+            let s = b.all[run[n].to_u64()]
+            if s.denies != said.s.denies { continue }
+            for x in s.small {
+                if x.side / 10 != group { continue }
+                others.push(Place { s: run[n], from: x.at, to: x.side.to_u64() })
+                if x.side == mine.side { same_side = true }
+                if main is .Some(id) && id == run[n] && of_main is .None { of_main = .Some(x.at) }
+            }
+        }
+        if group == 5 && !same_side && of_main is .Some(k) && main is .Some(id) {          // 'half of them' for 'most adults'
+            out.push(Pair { claim: w.text(said.s.tokens[mine.at].raw).to_owned(), source: w.text(b.all[id.to_u64()].tokens[k].raw).to_owned() })
+            continue
+        }
+        for step in 0..2u64 {           // the word after it decides, and without one the word before it
+            let at = if step == 0 { goes_after(said.s.tokens, mine.at, 4) } else { goes_before(said.s.tokens, mine.at, 4) }
+            let .Some(i) = at else { continue }
+            let word = said.s.tokens[i]
+            let first: Option<Place> = .None
+            let all_other = true
+            for p in others {
+                let ts = b.all[p.s.to_u64()].tokens.view_of()
+                let there = if step == 0 { goes_after(ts, p.from, 4) } else { goes_before(ts, p.from, 4) }
+                if !(there is .Some(x) && ts[x].key == word.key) { continue }
+                if first is .None { first = .Some(p) }
+                if p.to == mine.side.to_u64() { all_other = false }
+            }
+            let .Some(p) = first else { continue }
+            if all_other && !(group == 1 && word.sort == .Number) {        // see 'beyond'
+                out.push(Pair { claim: w.text(said.s.tokens[mine.at].raw).to_owned(), source: w.text(b.all[p.s.to_u64()].tokens[p.from].raw).to_owned() })
+            }
+            break
+        }
+    }
+}
+
+// Does each piece of a quote stand in the source word for word?
+priv fn is_quoted(b: Book, quote: Quote, whole: [u32]) -> bool {
+    if quote.pieces.is_empty() { return true }
+    let lows: Vec<u32> = []
+    for i in 0..whole.len() { for t in b.all[whole[i].to_u64()].tokens { lows.push(t.low) } }
+    let start: u64 = 0
+    for piece in quote.pieces {
+        if piece.is_empty() { if lows.is_empty() { continue } else { return false } }
+        if piece.len() > lows.len() - start { return false }
+        let found = for at in start..lows.len() - piece.len() + 1 {
+            if lows[at] != piece[0] { continue }
+            let same = for i in 1..piece.len() { if lows[at + i] != piece[i] { break false } } else { true }
+            if same { start = at + piece.len(); break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+// The small words of the claim, such as 'more', 'after' and 'only', that have no word of the same kind in the passage.
+priv fn small_words(b: Book, said: Said, near: [u32]) -> Vec<str> {
+    let out: Vec<str> = []
+    let ts = said.s.tokens.view_of()
+    for x in said.s.small {
+        let group = x.side / 10
+        if group == 3 || group == 4 || group == 7 || ts[x.at].sort != .Stop { continue }        // 'up' is a part of many verbs
+        let there = for n in 0..near.len() {
+            let same = for y in b.all[near[n].to_u64()].small { if y.side == x.side { break true } } else { false }
+            if same { break true }
+        } else { false }
+        if there { continue }
+        let proved = for k in x.at + 1..std.num.min(x.at + 4, ts.len()) {      // 312 people are 'more than 300'
+            if ts[k].sort != .Number || limit(b.words, ts, k).is_empty() { continue }
+            let has_it = for n in 0..near.len() { if has(b.all[near[n].to_u64()].keys, ts[k].key) { break true } } else { false }
+            if !has_it { break true }
+        } else { false }
+        if proved { continue }
+        let raw = b.words.text(ts[x.at].raw)
+        out.push(if group == 1 && (raw is "least" | "most") { "at $raw" } else { raw.to_owned() })
+    }
+    out
+}

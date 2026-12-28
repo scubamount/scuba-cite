@@ -38,6 +38,56 @@ class Command(unittest.TestCase):
         self.assertEqual((claim["line"], claim["verdict"], claim["differs"], claim["file"]),
                          (3, "other number", [["1875", "1874"]], (self.sources / "1.txt").as_posix()))
 
+    def test_gaps_in_quotes_cannot_reorder_or_reuse_words(self):
+        for quote, code in (("Two ships ... 1874", 0), ("Three ships ... 1874", 1),
+                            ("ships sank … Two", 1), ("ships sank … ships sank", 1)):
+            with self.subTest(quote=quote):
+                self.report.write_text(f'“{quote}” [1].', encoding="utf-8")
+                result = run(self.report, self.sources, "--json")
+                self.assertEqual(result.returncode, code)
+                claim = json.loads(result.stdout)["claims"][0]
+                self.assertIn(quote.split()[0], claim["claim"])
+                self.assertEqual(claim["verdict"] == "supported", code == 0)
+
+    def test_rewrites_need_review_not_a_correction(self):
+        self.report.write_text("Two vessels went down in 1874 [1].\n\nTwo boats were lost in 1874 [1].", encoding="utf-8")
+        result = run(self.report, self.sources)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not found", result.stdout)
+        self.assertEqual(result.stdout.count("A fair rewrite can use different words."), 1)
+        self.assertIn("Two ships sank in 1874.", result.stdout)
+
+    def test_review_labels_preserve_every_warning(self):
+        self.report.write_text(
+            "- Two ships sank in 1875 [1].\n"
+            "- A fleet of two vessels disappeared in 1875 [1].\n"
+            "- The ships did not sink in 1874 [1].\n"
+            "- Two boats were lost in 1874 [1].\n"
+            "- The library burned in March [1].\n",
+            encoding="utf-8",
+        )
+        checked = run(self.report, self.sources)
+        self.assertEqual(checked.returncode, 1)
+        labels = [
+            line[:12].strip()
+            for line in checked.stdout.splitlines()
+            if "(report.md:" in line
+        ]
+        self.assertEqual(
+            labels,
+            [
+                "other number",
+                "check number",
+                "check change",
+                "review words",
+                "no passage",
+            ],
+        )
+        data = json.loads(run(self.report, self.sources, "--json").stdout)
+        self.assertEqual(
+            [r["verdict"] for r in data["claims"]], ["other number"] + 4 * ["not found"]
+        )
+
     def test_the_same_answer_every_time(self):
         report, sources = ROOT / "bench/test/close.md", ROOT / "bench/test/sources"
         self.assertEqual(len({run(report, sources, "--json", seed=str(n)).stdout for n in range(3)}), 1)

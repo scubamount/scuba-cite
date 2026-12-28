@@ -1,0 +1,149 @@
+namespace cite
+
+// Exact numbers in the way of Python's decimal: digits without zeros in front, and how many of them stand behind the point.
+// 'point' is negative for zeros that are not written: 12 and -2 are 1200.
+
+pub struct Decimal { digits: Vec<u8>, point: i64, minus: bool = false }
+
+priv const KEEP: u64 = 28       // digits that a product keeps
+priv const HALF_EVEN: u8 = 4
+
+priv fn decimal(text: [u32]) -> Decimal {
+    let d = Decimal { digits: [], point: 0 }
+    let behind = false
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == ',' { continue }
+        if c == '-' { d.minus = true; continue }
+        if c == '.' { behind = true; continue }
+        let n = digit(c).to_u8()
+        if n > 0 || !d.digits.is_empty() { d.digits.push(n) }
+        if behind { d.point += 1 }
+    }
+    d
+}
+
+// To so many digits. The ways to round are those of 'round_of': 1 half up, 2 down to the smaller number, 3 up to the greater one.
+pub fn Decimal.cut(mut d: Decimal, most: u64, way: u8) {
+    if d.digits.len() <= most { return }
+    let next = d.digits[most]
+    let rest = for i in most + 1..d.digits.len() { if d.digits[i] != 0 { break true } } else { false }
+    let up = if way == 1 { next >= 5 }
+        else if way == 2 { d.minus && (next > 0 || rest) }
+        else if way == 3 { !d.minus && (next > 0 || rest) }
+        else { next > 5 || (next == 5 && (rest || d.digits[most - 1] % 2 == 1)) }
+    d.point -= (d.digits.len() - most).to_i64()
+    d.digits.truncate(most)
+    if !up { return }
+    let i = most
+    while i > 0 && d.digits[i - 1] == 9 { i -= 1; d.digits[i] = 0 }
+    if i > 0 { d.digits[i - 1] += 1; return }
+    // 999 is 1000 now, and that has one digit too many.
+    d.digits[0] = 1
+    d.point -= 1
+}
+
+pub fn Decimal.multiply(mut d: Decimal, factor: u64) {
+    let carry: u64 = 0
+    let n = d.digits.len()
+    for k in 0..n {
+        let x = d.digits[n - 1 - k].to_u64() * factor + carry
+        d.digits[n - 1 - k] = (x % 10).to_u8()
+        carry = x / 10
+    }
+    if carry > 0 {
+        let front: Vec<u8> = []
+        while carry > 0 { front.push((carry % 10).to_u8()); carry /= 10 }
+        front.reverse()
+        for x in d.digits { front.push(x) }
+        d.digits = move front
+    }
+    d.cut(KEEP, HALF_EVEN)
+}
+
+// Without zeros at the end.
+pub fn Decimal.short(mut d: Decimal) {
+    d.cut(KEEP, HALF_EVEN)
+    d.bare()
+}
+
+pub fn Decimal.bare(mut d: Decimal) {
+    while !d.digits.is_empty() && d.digits[d.digits.len() - 1] == 0 { d.digits.truncate(d.digits.len() - 1); d.point -= 1 }
+    if d.digits.is_empty() { d.point = 0; d.minus = false }
+}
+
+pub fn Decimal.is_million(d: Decimal) -> bool { d.digits.len().to_i64() - d.point >= 7 }
+
+pub fn Decimal.write(d: Decimal, mut out: Vec<u32>) {
+    let n = d.digits.len().to_i64()
+    if n == 0 { out.push('0'); return }
+    if n <= d.point {
+        out.push('0')
+        out.push('.')
+        for _ in n..d.point { out.push('0') }
+    }
+    for i in 0..n {
+        if i > 0 && i == n - d.point { out.push('.') }
+        out.push('0' + d.digits[i.to_u64()].to_u32())
+    }
+    for _ in d.point..0 { out.push('0') }
+}
+
+// Is this number of the report, rounded in this way, the number of a source? Both are written as in _PLAIN.
+priv fn rounds_to(want: str, way: u8, found: str) -> bool {
+    let w = decimal(runes(want))
+    let few = w.clone()
+    few.short()
+    w.bare()
+    let f = decimal(runes(found))
+    f.cut(std.num.max(few.digits.len(), 1), way)
+    f.bare()
+    w.minus == f.minus && w.point == f.point && w.digits == f.digits
+}
+
+priv fn is_plain(text: str) -> bool {
+    let t = runes(text)
+    let i: u64 = if !t.is_empty() && t[0] == '-' { 1 } else { 0 }
+    let first = i
+    while i < t.len() && is_digit(t[i]) { i += 1 }
+    if i == first { return false }
+    if i == t.len() { return true }
+    if t[i] != '.' { return false }
+    let point = i + 1
+    i = point
+    while i < t.len() && is_digit(t[i]) { i += 1 }
+    i > point && i == t.len()
+}
+
+// The weight of a word, as a sum of 2^-10, 2^-50 and 2^-90. It is exact, so a sum does not depend on the order and is rounded once, like math.fsum.
+@derive(Copy)
+priv struct Exact { a: u64 = 0, b: u64 = 0, c: u64 = 0 }
+
+priv const STEP: f64 = 1099511627776.0         // 2^40
+
+priv fn exactly(x: f64) -> Exact {
+    let a = x * 1024.0
+    let whole = a.to_u64()
+    let b = (a - whole.to_f64()) * STEP
+    let next = b.to_u64()
+    Exact { a: whole, b: next, c: ((b - next.to_f64()) * STEP).to_u64() }
+}
+
+priv fn rounded(sum: Exact) -> f64 {
+    let mask: u64 = 1099511627775
+    let b = sum.b + (sum.c >> 40)
+    let c = sum.c & mask
+    let a = sum.a + (b >> 40)
+    b = b & mask
+    let high = (a << 24) | (b >> 16)
+    let low = ((b & 65535) << 40) | c           // 56 bits
+    if high == 0 { return 0.0 }
+    let zeros: u64 = 0
+    while high >> 63 == 0 { high = (high << 1) | (low >> 55); low = (low << 1) & 72057594037927935; zeros += 1 }
+    let kept = high >> 11
+    let rest = high & 2047
+    if rest > 1024 || (rest == 1024 && (low > 0 || kept % 2 == 1)) { kept += 1 }
+    let x = kept.to_f64() / 8388608.0           // 2^23
+    for _ in 0..zeros { x = x / 2.0 }
+    x
+}

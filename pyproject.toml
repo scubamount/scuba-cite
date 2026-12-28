@@ -14,7 +14,7 @@ dynamic = ["version"]
 keywords = ["citations", "markdown", "agents", "lint"]
 
 [project.scripts]
-scuba-cite = "scuba_cite.cli:main"
+scuba-cite = "scuba_cite.__main__:main"
 
 [project.urls]
 Source = "https://github.com/scubamount/scuba-cite"

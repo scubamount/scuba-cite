@@ -9,7 +9,7 @@ Written by `python3 bench/run.py --write`.
 
 | Wrong claims | Copies | Found | Verdicts |
 |---|---:|---:|---|
-| A digit changed | 136 | 135 | 102 other number, 33 not found |
+| A digit or number word changed | 136 | 135 | 102 other number, 33 not found |
 | A number from elsewhere in the source | 123 | 118 | 96 other number, 22 not found |
 | Two numbers of the claim exchanged | 46 | 35 | 28 other number, 7 not found |
 | Another unit, "miles" for "kilometres" | 40 | 40 | 34 other number, 6 not found |

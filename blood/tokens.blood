@@ -325,9 +325,9 @@ priv fn write_out(input: [u32], mut m: Match) -> Vec<u32> {
         for s in spans(CUBED, text, mut m) { text[s.from] = '3' }
         for s in spans(SQUARED, text, mut m) { text[s.from] = '2' }
     }
-    change(CARBON, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => say(mut out, "carbon dioxide") }
+    change(CARBON, mut text, mut m) { (_t: [u32], _m: Match, mut out: Vec<u32>) -> () => say(mut out, "carbon dioxide") }
     change(DOTTED, mut text, mut m, undotted)
-    change(ACCORDING, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => say(mut out, "says") }
+    change(ACCORDING, mut text, mut m) { (_t: [u32], _m: Match, mut out: Vec<u32>) -> () => say(mut out, "says") }
     if wide {
         let simple: Vec<u32> = Vec.with_capacity(text.len())
         for c in text {
@@ -345,8 +345,8 @@ priv fn write_out(input: [u32], mut m: Match) -> Vec<u32> {
         append(mut out, t[m.start(1)..m.end(1)])
         out.push(' ')
     } }
-    change(VERSION, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => () }
-    change(PERCENT, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => say(mut out, " percent") }
+    change(VERSION, mut text, mut m) { (_t: [u32], _m: Match, mut _out: Vec<u32>) -> () => () }
+    change(PERCENT, mut text, mut m) { (_t: [u32], _m: Match, mut out: Vec<u32>) -> () => say(mut out, " percent") }
     change(SPREAD, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => {
         append(mut out, t[m.start(1)..m.end(1)])
         out.push(' ')
@@ -355,9 +355,9 @@ priv fn write_out(input: [u32], mut m: Match) -> Vec<u32> {
     change(NUMBER, mut text, mut m, digits)
     change(UNIT, mut text, mut m, measure)
     change(DEGREES, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => append(mut out, lower(t[m.start(0)..m.end(0)])) }
-    change(WATT_HOURS, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => say(mut out, "hours") }
+    change(WATT_HOURS, mut text, mut m) { (_t: [u32], _m: Match, mut out: Vec<u32>) -> () => say(mut out, "hours") }
     change(NOON, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => { out.push(' '); append(mut out, t[m.start(1)..m.end(1)]); out.push('m') } }
-    change(POWER, mut text, mut m) { (t: [u32], m: Match, mut out: Vec<u32>) -> () => () }
+    change(POWER, mut text, mut m) { (_t: [u32], _m: Match, mut _out: Vec<u32>) -> () => () }
     text
 }
 

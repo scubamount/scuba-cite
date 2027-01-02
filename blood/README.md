@@ -2,7 +2,7 @@
 
 On POSIX, a source install builds the checker when Blood is on `PATH`. Both `scuba-cite` and `python3 -m scuba_cite` use the bundled checker by default. If it is missing or cannot start, or you set `SCUBA_CITE_PYTHON=1`, the command uses Python.
 
-To use it in a checkout, run these commands from this folder with Blood 0.0.28:
+To use it in a checkout, run these commands from this folder with Blood 0.0.30:
 
 ```sh
 make
